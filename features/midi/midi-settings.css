@@ -91,7 +91,7 @@
 .midi-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 950;
+  z-index: var(--z-modal, 1000);
   background: rgba(9, 9, 11, 0.78);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);

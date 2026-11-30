@@ -1386,11 +1386,71 @@ async function run() {
       await lrCtx.close();
     }
 
+    // -------------------------------------------------------------------------
+    // Test 18: Audit Regression Suite (Mobile Nav, iPad Dock, Z-Index, RBAC, Admin Filter, Offline Gate)
+    // -------------------------------------------------------------------------
+    console.log('[Test 18] Audit regression checks (Mobile #bottomNav, iPad .dock, Z-Index, RBAC, Admin Filter, Offline Gate)...');
+    {
+      const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const mobPage = await mobCtx.newPage();
+      const mobErrs = [];
+      mobPage.on('pageerror', e => mobErrs.push(String(e)));
+      await mobPage.goto(url, { waitUntil: 'domcontentloaded' });
+      await mobPage.waitForSelector('#songbook', { timeout: 5000 });
+
+      const mobAudit = await mobPage.evaluate(() => {
+        const tabs = Array.from(document.querySelectorAll('#bottomNav .navTab'))
+          .filter(b => !b.hidden && getComputedStyle(b).display !== 'none')
+          .map(b => ({ nav: b.dataset.nav, rect: b.getBoundingClientRect() }));
+        filterMode = 'fav';
+        document.querySelector('#adminFilterBar [data-admin-filter="inactive"]').click();
+        const filterIsolation = { filterMode, adminFilter };
+        openAcct({ required: true });
+        const loginModal = document.getElementById('requiredLoginModal');
+        const acctOk = Boolean(
+          loginModal &&
+          !loginModal.textContent.includes('<b>') &&
+          Array.from(loginModal.querySelectorAll('button')).some(b => b.textContent.includes('ออฟไลน์'))
+        );
+        if (loginModal) loginModal.remove();
+        return {
+          tabsCount: tabs.length,
+          allTabsInViewport: tabs.every(t => t.rect.bottom <= 845 && t.rect.width > 40),
+          refetchHoisted: typeof refetchSongImageByTitleAndArtist === 'function',
+          noEmailPrefixBypass: isKnownSuperAdmin({ email: 'admin@evil.example' }) === false,
+          zToast: Number(getComputedStyle(document.getElementById('toast')).zIndex),
+          hasPrimaryVar: getComputedStyle(document.documentElement).getPropertyValue('--primary').trim().length > 0,
+          filterIsolation,
+          acctOk
+        };
+      });
+      assert(mobAudit.tabsCount === 5 && mobAudit.allTabsInViewport, `Mobile #bottomNav tabs clipped: ${JSON.stringify(mobAudit)}`);
+      assert(mobAudit.refetchHoisted, 'refetchSongImageByTitleAndArtist must be top-level');
+      assert(mobAudit.noEmailPrefixBypass, 'isKnownSuperAdmin must not bypass RBAC by email prefix');
+      assert(mobAudit.zToast >= 9999, `Toast z-index must be >= 9999, got ${mobAudit.zToast}`);
+      assert(mobAudit.hasPrimaryVar, 'Missing --primary CSS variable alias');
+      assert(mobAudit.filterIsolation.filterMode === 'fav' && mobAudit.filterIsolation.adminFilter === 'inactive', `Admin filter leaked into songbook: ${JSON.stringify(mobAudit.filterIsolation)}`);
+      assert(mobAudit.acctOk, 'openAcct must render clean HTML and include offline mode button');
+      assert(mobErrs.length === 0, `Mobile audit page errors: ${mobErrs.join('; ')}`);
+      await mobCtx.close();
+
+      const ipadCtx = await browser.newContext({ viewport: { width: 1024, height: 1366 } });
+      const ipadPage = await ipadCtx.newPage();
+      await ipadPage.goto(url, { waitUntil: 'domcontentloaded' });
+      await ipadPage.waitForSelector('#songbook', { timeout: 5000 });
+      await ipadPage.evaluate(() => openSong({ id: 'qa-ipad-1', title: 'iPad Dock Test', key: 'C', text: 'C G Am F' }, 0));
+      await ipadPage.waitForSelector('#songView:not([hidden])');
+      const dockBottomPx = await ipadPage.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.dock')).bottom));
+      assert(dockBottomPx >= 70, `Expected .dock bottom >= 70px on 1024x1366 portrait to clear #bottomNav, got ${dockBottomPx}px`);
+      await ipadCtx.close();
+      console.log('  PASS: Audit regression checks passed.');
+    }
+
     assert(pageErrors.length === 0, `Page errors occurred: ${pageErrors.join('; ')}`);
     assert(consoleErrors.length === 0, `Console errors occurred: ${consoleErrors.join('; ')}`);
     assert(softFailures.length === 0, `Subtest failures: ${softFailures.join('; ')}`);
 
-    console.log('\n✅ ALL 17 E2E, RBAC, FRIENDS/GROUPS, SELF-HEALING LIVE ROOM, MIDI, IPAD STAGE, PRECISION CHORD PARSER & QA TESTS PASSED!');
+    console.log('\n✅ ALL 18 E2E, RBAC, FRIENDS/GROUPS, SELF-HEALING LIVE ROOM, MIDI, IPAD STAGE, PRECISION CHORD PARSER & QA TESTS PASSED!');
   } finally {
     await browser.close();
     server.close();

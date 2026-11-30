@@ -26,6 +26,8 @@
     return node;
   }
 
+  let activeVerifyModalClose = null;
+
   function openVerifyModal(options) {
     const opts = options || {};
     const song = opts.song || {};
@@ -44,7 +46,11 @@
       return null;
     }
 
-    // Remove any existing verify modal instance
+    // Properly close any existing verify modal instance (releases keydown listener & ObjectURLs)
+    if (typeof activeVerifyModalClose === 'function') {
+      try { activeVerifyModalClose(); } catch (_e) {}
+      activeVerifyModalClose = null;
+    }
     const existing = document.getElementById('cvmOverlay');
     if (existing) existing.remove();
 
@@ -163,9 +169,13 @@
     apiKeyInp.addEventListener('input', function () {
       const val = apiKeyInp.value.trim();
       const current = Parser.getVisionConfig();
+      const nextProv = current.provider === 'auto' && val ? (val.startsWith('sk-') ? 'openai' : 'gemini') : current.provider;
+      const nextModel = nextProv === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash';
       Parser.setVisionConfig({
         apiKey: val,
-        provider: current.provider === 'auto' && val ? (val.startsWith('sk-') ? 'openai' : 'gemini') : current.provider
+        provider: nextProv,
+        model: nextModel,
+        autoParseOnOpen: current.autoParseOnOpen
       });
     });
     keyWrap.appendChild(apiKeyInp);
@@ -189,10 +199,11 @@
         chosenProv = enteredKey.startsWith('sk-') ? 'openai' : 'gemini';
         provSelect.value = chosenProv;
       }
+      const nextModel = chosenProv === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash';
       Parser.setVisionConfig({
         provider: chosenProv,
         apiKey: enteredKey,
-        model: visionCfg.model || (chosenProv === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'),
+        model: nextModel,
         autoParseOnOpen: autoParseInp.checked
       });
       onToast('บันทึกการตั้งค่า Vision AI เรียบร้อยแล้ว ✔', false);
@@ -706,6 +717,7 @@
 
     /* -------------------- Close & Cleanup -------------------- */
     function close() {
+      if (activeVerifyModalClose === close) activeVerifyModalClose = null;
       document.removeEventListener('keydown', onKeyDown);
       if (previewInstance) {
         previewInstance.destroy();
@@ -717,6 +729,7 @@
       activeObjectUrls = [];
       if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
     }
+    activeVerifyModalClose = close;
 
     function onKeyDown(e) {
       if (e.key === 'Escape') close();

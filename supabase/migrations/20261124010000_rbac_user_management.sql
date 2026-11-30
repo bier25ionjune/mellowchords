@@ -60,11 +60,7 @@ select
 from auth.users u
 on conflict (id) do update set
   email = excluded.email,
-  username = coalesce(public.profiles.username, excluded.username),
-  status = excluded.status,
-  role = excluded.role,
-  is_admin = excluded.is_admin,
-  is_active = excluded.is_active;
+  username = coalesce(public.profiles.username, excluded.username);
 
 -- บังคับให้ผู้ใช้ใหม่ที่ยังไม่มีสถานะ หรือค่าว่าง เป็น 'pending' (รออนุมัติ)
 update public.profiles

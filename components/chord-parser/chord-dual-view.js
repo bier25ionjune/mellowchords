@@ -472,11 +472,9 @@
         parsedData.alignedText = Parser.convertChordProToMonospace(cleanedCp);
         parsedData.monospaceText = parsedData.alignedText;
         parsedData.chords = Parser.uniqueChords(Parser.extractChordsFromText(cleanedCp));
-        Parser.saveParsedChord(currentSong, parsedData);
+        Parser.saveParsedChord(currentSong, parsedData, onParsedSaved);
         renderView();
-        if (typeof global.toast === 'function') {
-          global.toast('✨ ล้างคำแปลกปลอมและจัดรูปแบบคอร์ดเรียบร้อยแล้ว');
-        }
+        onToast('✨ ล้างคำแปลกปลอมและจัดรูปแบบคอร์ดเรียบร้อยแล้ว', false);
       });
 
       const btnVerify = el('button', 'cdv-verify-trigger-btn', '🎯 ตรวจสอบและสอนระบบ');

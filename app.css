@@ -16,6 +16,11 @@
   --accent: #f59e0b;
   --accent-hover: #fbbf24;
   --accent-bg: rgba(245, 158, 11, 0.14);
+  --primary: var(--accent);
+  --primary2: var(--accent-hover);
+  --fg: var(--text);
+  --ink: var(--text);
+  --text-dim: var(--muted);
   --chord: #fcd34d;
   --danger: #ef4444;
   --danger-bg: rgba(239, 68, 68, 0.14);
@@ -30,6 +35,14 @@
   --radius-lg: 20px;
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.7);
+  --z-floating: 45;
+  --z-drawer: 900;
+  --z-modal: 1000;
+  --z-verify: 1050;
+  --z-popup: 1100;
+  --z-lightbox: 1200;
+  --z-gate: 1300;
+  --z-toast: 9999;
 }
 
 * {
@@ -940,7 +953,7 @@ section.block:first-child {
   display: none;
 }
 
-@media (min-width: 920px) {
+@media (min-width: 1024px) and (orientation: landscape), (min-width: 1100px) {
   .dock {
     bottom: 16px;
     padding: 8px 14px;
@@ -1116,13 +1129,15 @@ body.focus .dock {
   padding-bottom: env(safe-area-inset-bottom);
   background: rgba(14, 14, 18, 0.96);
   border-top: 1px solid var(--line);
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  display: flex;
+  align-items: stretch;
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
 }
 
 .navTab {
+  flex: 1 1 0;
+  min-width: 0;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -1132,10 +1147,13 @@ body.focus .dock {
   justify-content: center;
   gap: 2px;
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 600;
   padding: 6px 2px;
   min-height: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .navTab .nIcon {
@@ -1285,13 +1303,17 @@ summary {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.76);
-  z-index: 80;
+  z-index: var(--z-modal, 1000);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+}
+
+.modal.is-popup-over {
+  z-index: var(--z-popup, 1100);
 }
 
 .modal .box {
@@ -1328,7 +1350,7 @@ summary {
   position: fixed;
   inset: 0;
   background: #000;
-  z-index: 90;
+  z-index: var(--z-lightbox, 1200);
   display: flex;
   flex-direction: column;
 }
@@ -1369,7 +1391,7 @@ summary {
   border-radius: 999px;
   font-weight: 700;
   font-size: 0.92rem;
-  z-index: 95;
+  z-index: var(--z-toast, 9999);
   box-shadow: var(--shadow-lg);
   max-width: 90vw;
   text-align: center;
@@ -2200,10 +2222,6 @@ body:not(.is-admin) #adminView {
   display: none !important;
 }
 
-body.is-admin #bottomNav {
-  grid-template-columns: repeat(5, 1fr);
-}
-
 .badge.red {
   background: var(--danger-bg);
   border-color: rgba(239, 68, 68, 0.45);
@@ -2482,7 +2500,7 @@ button,
   .keyBar button,
   .keyBar .keyPill,
   #hdr button,
-  .bottomNav button {
+  #bottomNav button {
     min-height: 44px;
     padding: 8px 14px;
     touch-action: manipulation;

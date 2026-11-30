@@ -301,7 +301,8 @@ function buildChordDiagramSVG(chordName) {
 
 function showChordPopup(chordName) {
   strumGuitarChord(chordName);
-  modal(`🎸 คอร์ด ${chordName}`, (box) => {
+  modal(`🎸 คอร์ด ${chordName}`, (box, _close, ov) => {
+    if (ov) ov.classList.add('is-popup-over');
     const wrap = mk('div', 'chordDiagWrap');
     const svg = buildChordDiagramSVG(chordName);
     if (svg) {
@@ -910,40 +911,48 @@ async function searchChordtabsDatabaseFirst(q) {
   const seen = new Set();
 
   try {
-    const songsQuery = sb
-      .from('songs')
-      .select('id,title,artist,key,original_key,text,chordpro_content,images,src,source_domain,_ctSongId')
-      .or(`title.ilike.%${clean}%,artist.ilike.%${clean}%`)
-      .limit(6);
-    const cacheQuery = sb
-      .from('chordtabs_cache')
-      .select('chordtabs_id,title,artist,original_key,source_url,image_url,chordpro_content')
-      .or(`title.ilike.%${clean}%,artist.ilike.%${clean}%`)
-      .order('hit_count', { ascending: false })
-      .limit(8);
+    const songsQuery = Promise.resolve(
+      sb
+        .from('songs')
+        .select('id,title,artist,song_key,original_key,content,chordpro_content,images,src,source_domain')
+        .or(`title.ilike.%${clean}%,artist.ilike.%${clean}%`)
+        .limit(6)
+    ).catch(() => null);
+    const cacheQuery = Promise.resolve(
+      sb
+        .from('chordtabs_cache')
+        .select('chordtabs_id,title,artist,original_key,source_url,image_url,chordpro_content')
+        .or(`title.ilike.%${clean}%,artist.ilike.%${clean}%`)
+        .order('hit_count', { ascending: false })
+        .limit(8)
+    ).catch(() => null);
 
     const timeoutP = new Promise(res => setTimeout(() => res([null, null]), 1800));
     const [songsRes, cacheRes] = await Promise.race([
-      Promise.all([songsQuery.catch(() => null), cacheQuery.catch(() => null)]),
+      Promise.all([songsQuery, cacheQuery]),
       timeoutP
     ]);
 
-    if (songsRes && Array.isArray(songsRes.data)) {
+    if (songsRes && !songsRes.error && Array.isArray(songsRes.data)) {
       for (const r of songsRes.data) {
         if (!r || !r.title) continue;
         const key = (r.src || r.id || r.title).toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
+        const ctId = extractChordtabsId(r.src);
         const imgs = Array.isArray(r.images) ? r.images.slice() : [];
-        if (!imgs.length && r._ctSongId) imgs.push(`https://chordtabs.in.th/img/nm/${r._ctSongId}.png`);
+        if (!imgs.length && ctId) imgs.push(`https://chordtabs.in.th/img/nm/${ctId}.png`);
+        const textVal = r.content || '';
         out.push({
           ...r,
-          key: r.original_key || r.key || 'C',
+          key: r.original_key || r.song_key || 'C',
+          text: textVal,
+          _ctSongId: ctId || undefined,
           images: imgs,
           source: 'db-cache',
-          isChordtabs: Boolean((r.src && r.src.includes('chordtabs')) || r._ctSongId || r.source_domain === 'chordtabs'),
+          isChordtabs: Boolean((r.src && r.src.includes('chordtabs')) || ctId || r.source_domain === 'chordtabs'),
           domain: '⚡ ในฐานข้อมูล',
-          realChords: extractUniqueChordsFromSheet(r.chordpro_content || r.text || '')
+          realChords: extractUniqueChordsFromSheet(r.chordpro_content || textVal)
         });
       }
     }
@@ -1376,17 +1385,34 @@ function saveChordtabsGlobalCache(song) {
   const firstImg = Array.isArray(song.images) && song.images.length
     ? song.images.find(u => typeof u === 'string' && /^https?:\/\//i.test(u)) || `https://chordtabs.in.th/img/nm/${ctId}.png`
     : `https://chordtabs.in.th/img/nm/${ctId}.png`;
-  sb.from('chordtabs_cache').upsert({
-    chordtabs_id: String(ctId),
-    title: String(song.title).trim(),
-    artist: String(song.artist || '').trim(),
-    original_key: String(song.original_key || song.key || '').trim(),
-    source_url: song.src || song.url || `https://chordtabs.in.th/${ctId}/`,
-    image_url: firstImg,
-    chordpro_content: String(song.chordpro_content || ''),
-    created_by: (typeof user !== 'undefined' && user && user.id) ? user.id : null,
-    updated_at: new Date().toISOString()
-  }, { onConflict: 'chordtabs_id' }).then(() => {}).catch(() => {});
+  const cpText = String(song.chordpro_content || '').trim();
+  const payload = {
+    p_chordtabs_id: String(ctId),
+    p_title: String(song.title).trim(),
+    p_artist: String(song.artist || '').trim(),
+    p_original_key: String(song.original_key || song.key || '').trim(),
+    p_source_url: song.src || song.url || `https://chordtabs.in.th/${ctId}/`,
+    p_image_url: firstImg,
+    p_chordpro_content: cpText
+  };
+  if (typeof sb.rpc === 'function') {
+    Promise.resolve(sb.rpc('upsert_chordtabs_cache', payload)).then(res => {
+      if (res && res.error && /could not find the function|does not exist|PGRST202|42883/i.test(String(res.error.message || res.error.code || ''))) {
+        const fallbackRow = {
+          chordtabs_id: payload.p_chordtabs_id,
+          title: payload.p_title,
+          artist: payload.p_artist,
+          original_key: payload.p_original_key,
+          source_url: payload.p_source_url,
+          image_url: payload.p_image_url,
+          created_by: (typeof user !== 'undefined' && user && user.id) ? user.id : null,
+          updated_at: new Date().toISOString()
+        };
+        if (cpText) fallbackRow.chordpro_content = cpText;
+        Promise.resolve(sb.from('chordtabs_cache').upsert(fallbackRow, { onConflict: 'chordtabs_id' })).catch(() => {});
+      }
+    }).catch(() => {});
+  }
 }
 
 function autoSaveSearchedSongToLibrary(song) {
@@ -1661,7 +1687,10 @@ const idb = () =>
     const r = indexedDB.open('nightChordbook', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('imgs');
     r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
+    r.onerror = () => {
+      _db = null;
+      rej(r.error);
+    };
   }));
 
 const idbTx = async (mode, fn) => {
@@ -1783,23 +1812,41 @@ if ($('#printBtn')) {
   $('#printBtn').onclick = () => window.print();
 }
 
+let wakeLockReqId = 0;
 async function requestWakeLock() {
-  if ('wakeLock' in navigator) {
-    try {
-      wakeLock = await navigator.wakeLock.request('screen');
-      $('#wakeLockBadge').hidden = false;
-      wakeLock.addEventListener('release', () => {
+  if (!('wakeLock' in navigator)) return;
+  if (wakeLock && !wakeLock.released) {
+    $('#wakeLockBadge').hidden = false;
+    return;
+  }
+  const reqId = ++wakeLockReqId;
+  try {
+    const sentinel = await navigator.wakeLock.request('screen');
+    const view = document.body.dataset.view;
+    if (reqId !== wakeLockReqId || (view !== 'song' && view !== 'live-room')) {
+      sentinel.release().catch(() => {});
+      return;
+    }
+    if (wakeLock && wakeLock !== sentinel && !wakeLock.released) {
+      wakeLock.release().catch(() => {});
+    }
+    wakeLock = sentinel;
+    $('#wakeLockBadge').hidden = false;
+    sentinel.addEventListener('release', () => {
+      if (wakeLock === sentinel) {
         $('#wakeLockBadge').hidden = true;
         wakeLock = null;
-      });
-    } catch {}
-  }
+      }
+    });
+  } catch {}
 }
 
 function releaseWakeLock() {
+  wakeLockReqId++;
   if (wakeLock) {
-    wakeLock.release().catch(() => {});
+    const prev = wakeLock;
     wakeLock = null;
+    prev.release().catch(() => {});
     $('#wakeLockBadge').hidden = true;
   }
 }
@@ -1869,7 +1916,8 @@ function show(name, push = true) {
       history.pushState({ v: 'live-room' }, '', '#/live');
     }
   } else {
-    if (isAdminRouteUrl()) {
+    const hasFeatureHash = location.hash === '#/friends' || location.hash.startsWith('#/live');
+    if (isAdminRouteUrl() || hasFeatureHash) {
       history.replaceState(name !== 'home' ? { v: name } : null, '', cleanNonAdminUrl());
     } else if (push && name !== 'home') {
       history.pushState({ v: name }, '', '');
@@ -2082,9 +2130,9 @@ async function runInAppOnlineSearch() {
       }
 
       b.disabled = true;
-      const origSub = b.lastChild.textContent;
       const isImgTab = it.isChordtabs || (it.domain && it.domain.includes('chordtabs'));
-      b.lastChild.textContent = isImgTab ? '⏳ กำลังดึงรูปคอร์ดจาก Chordtabs เข้าแอป…' : '⏳ กำลังดึงตารางคอร์ดเข้าแอป…';
+      const statusEl = mk('div', 'a muted small', isImgTab ? '⏳ กำลังดึงรูปคอร์ดจาก Chordtabs เข้าแอป…' : '⏳ กำลังดึงตารางคอร์ดเข้าแอป…');
+      b.appendChild(statusEl);
       try {
         const loadedSong = await loadRealWebChordResult(it, items);
         openSong(loadedSong, 0);
@@ -2097,7 +2145,7 @@ async function runInAppOnlineSearch() {
         toast('การเชื่อมต่อไปยังเว็บต้นทางใช้เวลานานหรือติดขัด กรุณาลองใหม่อีกครั้งครับ', true);
       } finally {
         b.disabled = false;
-        b.lastChild.textContent = origSub;
+        statusEl.remove();
       }
     };
 
@@ -2309,15 +2357,23 @@ $('#q').oninput = () => {
   }
 };
 
-$$('.filterTabs .pillTab').forEach(pill => {
+$$('#librarySection .filterTabs .pillTab').forEach(pill => {
   pill.onclick = () => {
-    filterMode = pill.dataset.filter;
-    $$('.filterTabs .pillTab').forEach(p => p.classList.toggle('active', p === pill));
+    filterMode = pill.dataset.filter || 'all';
+    $$('#librarySection .filterTabs .pillTab').forEach(p => p.classList.toggle('active', p === pill));
     renderSongbook();
   };
 });
 
-const favs = () => new Set(LS.get(K.favs, [])), setFavs = s => LS.set(K.favs, [...s]);
+$$('#adminFilterBar [data-admin-filter]').forEach(pill => {
+  pill.onclick = () => {
+    adminFilter = pill.dataset.adminFilter || 'all';
+    $$('#adminFilterBar [data-admin-filter]').forEach(p => p.classList.toggle('active', p === pill));
+    if (typeof renderAdminUserList === 'function') renderAdminUserList();
+  };
+});
+
+const favs = () => new Set(LS.get(K.favs, [])), setFavs = s => { LS.set(K.favs, [...s]); if (typeof schedSync === 'function') schedSync(); };
 function toggleFav(id) {
   const F = favs();
   F.has(id) ? F.delete(id) : F.add(id);
@@ -2333,8 +2389,12 @@ function paintFav() {
   }
 }
 $('#favBtn').onclick = () => {
+  if (!current || !current.song) return;
   const id = current.song.id;
-  if (!loadBook().some(s => s.id === id)) $('#saveBtn').click();
+  if (!loadBook().some(s => s.id === id)) {
+    if (typeof saveCurrentSongDirect === 'function') saveCurrentSongDirect(true);
+    else $('#saveBtn').click();
+  }
   toggleFav(id);
 };
 
@@ -2389,11 +2449,7 @@ function openBulkAddToSetlistModal(songIds) {
     const newPlBtn = btn('➕ สร้างเซ็ตใหม่จากเพลงที่เลือก', () => {
       const name = (prompt('ตั้งชื่อเซ็ตลิสต์ใหม่', `เซ็ตเพลงใหม่ (${ids.length} เพลง)`) || '').trim();
       if (!name) return;
-      const newPl = { id: uid(), name, songIds: [...ids], shared: false, updatedAt: Date.now() };
-      const allPls = getPls();
-      allPls.unshift(newPl);
-      setPls(allPls);
-      schedSync();
+      createPlaylist(name, ids);
       renderPlaylists();
       toast(`สร้างเซ็ต “${name}” พร้อม ${ids.length} เพลงเรียบร้อย ✔`);
       bookBulkMode = false;
@@ -2571,7 +2627,6 @@ function renderSongbook() {
     row.append(open, actions);
     list.appendChild(row);
   }
-  schedSync();
 }
 
 async function removeSong(id, title) {
@@ -2582,7 +2637,28 @@ async function removeSong(id, title) {
     cloudDelImgs(s.images);
   }
   saveBook(loadBook().filter(x => x.id !== id));
+  const F = favs();
+  if (F.delete(id)) setFavs(F);
+  let plChanged = false;
+  const pls = getPls().map(p => {
+    const prevLen = (p.songIds || []).length;
+    const nextIds = (p.songIds || []).filter(item => {
+      const norm = normalizePlItem(item);
+      return norm.type === 'break' || norm.songId !== id;
+    });
+    if (nextIds.length !== prevLen) {
+      plChanged = true;
+      return { ...p, songIds: nextIds, updatedAt: Date.now() };
+    }
+    return p;
+  });
+  if (plChanged) {
+    setPls(pls);
+    renderPlaylists();
+    if (document.body.dataset.view === 'playlist') renderPlView();
+  }
   renderSongbook();
+  if (typeof schedSync === 'function') schedSync();
   if (current && current.song.id === id) {
     current = null;
     show('home', false);
@@ -2639,11 +2715,17 @@ $('#importFile').onchange = async e => {
     for (const s of data) {
       if (!s || !s.id || !s.title || (!s.text && !(s.images && s.images.length))) continue;
       const { imagesData, ...clean } = s;
-      for (const im of imagesData || []) await idbPut(im.id, await (await fetch(im.data)).blob());
+      for (const im of imagesData || []) {
+        if (!im || !im.id || typeof im.data !== 'string' || !/^data:image\//i.test(im.data)) continue;
+        try {
+          await idbPut(im.id, await (await fetch(im.data)).blob());
+        } catch {}
+      }
       map.set(String(s.id), { ...clean, id: String(s.id) });
       n++;
     }
     saveBook([...map.values()]);
+    if (typeof schedSync === 'function') schedSync();
     renderSongbook();
     toast(`นำเข้า ${n} เพลงเรียบร้อยแล้ว ✔`);
   } catch {
@@ -2893,14 +2975,18 @@ $('#prevSongBtn').onclick = () => {
   if (!activeSetlistContext || activeSetlistContext.index <= 0) return;
   activeSetlistContext.index--;
   const prev = activeSetlistContext.songs[activeSetlistContext.index];
-  openSong(prev, prev.shift || 0);
+  const origKey = prev.original_key || prev.key || detectKey(prev.text || '');
+  const startShift = prev.targetKey && origKey ? calcKeyShift(origKey, prev.targetKey) : (prev.shift || 0);
+  openSong(prev, startShift);
 };
 
 $('#nextSongBtn').onclick = () => {
   if (!activeSetlistContext || activeSetlistContext.index >= activeSetlistContext.songs.length - 1) return;
   activeSetlistContext.index++;
   const next = activeSetlistContext.songs[activeSetlistContext.index];
-  openSong(next, next.shift || 0);
+  const origKey = next.original_key || next.key || detectKey(next.text || '');
+  const startShift = next.targetKey && origKey ? calcKeyShift(origKey, next.targetKey) : (next.shift || 0);
+  openSong(next, startShift);
 };
 
 let galTok = 0, galUrls = [];
@@ -3119,7 +3205,7 @@ async function loadGallery(song) {
           if (updated && updated.images && updated.images.length) {
             toast(`ดึงภาพคอร์ด “${song.title}” ใหม่สำเร็จ ✔`);
             if (current && current.song && current.song.id === song.id) {
-              renderSong(false);
+              renderSong(true);
             }
           } else {
             toast('ไม่พบภาพคอร์ดใหม่สำหรับเพลงนี้', true);
@@ -3608,9 +3694,10 @@ function renderLightboxFloatingSetlist(opts) {
       e.stopPropagation();
       if (typeof opts.onSelectSong === 'function') {
         await opts.onSelectSong(idx);
+      } else {
+        opts.currentIndex = idx;
+        renderLightboxFloatingSetlist(opts);
       }
-      opts.currentIndex = idx;
-      renderLightboxFloatingSetlist(opts);
     };
     list.appendChild(btnEl);
   });
@@ -3662,32 +3749,37 @@ $('#focusBtn').onclick = () => setFocus(true);
 $('#exitFocus').onclick = () => setFocus(false);
 
 const SPEEDS = [['1x (ช้า)', 18, '1x'], ['2x (กลาง)', 32, '2x'], ['3x (เร็ว)', 55, '3x'], ['4x (ไว)', 85, '4x']];
-let spIdx = 1, scrolling = false, lastT = 0, acc = 0;
+let spIdx = 1, scrolling = false, lastT = 0, acc = 0, scrollRafId = null;
 $('#speedBtn').textContent = SPEEDS[spIdx][2];
 
 function tick(t) {
   if (!scrolling) return;
-  acc += SPEEDS[spIdx][1] * (t - lastT) / 1000;
+  const dt = Math.min(100, Math.max(0, t - lastT));
+  acc += SPEEDS[spIdx][1] * dt / 1000;
   lastT = t;
   const px = Math.floor(acc);
   if (px >= 1) {
-    scrollBy(0, px);
+    window.scrollBy({ top: px, left: 0, behavior: 'instant' });
     acc -= px;
   }
   if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) {
     setScroll(false);
     return;
   }
-  requestAnimationFrame(tick);
+  scrollRafId = requestAnimationFrame(tick);
 }
 
 function setScroll(on) {
+  if (scrollRafId !== null) {
+    cancelAnimationFrame(scrollRafId);
+    scrollRafId = null;
+  }
   scrolling = on;
   $('#scrollBtn').textContent = on ? '⏸ หยุด' : '⏬ เลื่อน';
   if (on) {
     lastT = performance.now();
     acc = 0;
-    requestAnimationFrame(tick);
+    scrollRafId = requestAnimationFrame(tick);
   }
 }
 $('#scrollBtn').onclick = () => setScroll(!scrolling);
@@ -3708,7 +3800,14 @@ $('#speedBtn').onclick = () => {
 );
 
 addEventListener('keydown', e => {
-  if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+  if (e.key === 'Escape' && $('#lightbox') && !$('#lightbox').hidden) {
+    e.preventDefault();
+    $('#lbClose').click();
+    return;
+  }
+  const activeEl = document.activeElement;
+  if (activeEl && (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable)) return;
+  if (document.querySelector('.modal, #cvmOverlay, .midi-modal-backdrop, .sp-root.is-open, #pendingGate')) return;
   if (e.key === '/' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k')) {
     e.preventDefault();
     openQuickSongSwitcherModal();
@@ -3921,6 +4020,7 @@ function renderThumbs() {
 async function addImageFiles(files) {
   const validFiles = [...files].filter(f => f && f.type && f.type.startsWith('image/'));
   if (!validFiles.length) return;
+  const tok = edTok;
   let failed = 0;
   const results = await Promise.all(validFiles.map(async f => {
     try {
@@ -3931,6 +4031,12 @@ async function addImageFiles(files) {
       return null;
     }
   }));
+  if (tok !== edTok || document.body.dataset.view !== 'editor') {
+    for (const r of results) {
+      if (r && r.url && r.url.startsWith('blob:')) URL.revokeObjectURL(r.url);
+    }
+    return;
+  }
   let n = 0;
   for (const r of results) {
     if (r) {
@@ -4117,16 +4223,23 @@ $('#editorForm').onsubmit = async e => {
   const keyRaw = $('#fKey').value.trim();
   const finalKey = isChord(keyRaw) ? keyRaw : (sheetKey || '');
 
+  const book = loadBook();
+  const targetId = editingId || 'u-' + Date.now();
+  const existingIdx = book.findIndex(s => s.id === targetId);
+  const existing = existingIdx >= 0 ? book[existingIdx] : {};
+
   const song = {
-    id: editingId || 'u-' + Date.now(),
+    ...existing,
+    id: targetId,
     title: $('#fTitle').value.trim(),
     artist: $('#fArtist').value.trim(),
     key: finalKey,
+    original_key: finalKey || existing.original_key || '',
     text,
     images: edImgs.map(i => i.id),
     sections: edSections,
     src: $('#fUrl').value.trim(),
-    shift: 0,
+    shift: typeof existing.shift === 'number' ? existing.shift : 0,
     savedAt: Date.now()
   };
   try {
@@ -4137,11 +4250,11 @@ $('#editorForm').onsubmit = async e => {
     toast('บันทึกภาพไม่สำเร็จ (พื้นที่เก็บข้อมูลอาจเต็ม)', true);
     return;
   }
-  const book = loadBook(), i = book.findIndex(s => s.id === song.id);
-  if (i >= 0) book[i] = song; else book.push(song);
+  if (existingIdx >= 0) book[existingIdx] = song; else book.push(song);
   if (!saveBook(book)) return;
+  if (typeof schedSync === 'function') schedSync();
   renderSongbook();
-  openSong(song, 0);
+  openSong(song, song.shift || 0);
   toast('บันทึกเพลงเรียบร้อย ✔');
 };
 
@@ -4272,24 +4385,20 @@ let sb = null, user = null, syncing = false, status = '', sbErr = '';
 /* Approval state: 'none' = not applicable (local profile / profiles table missing / unknown),
  * 'checking' | 'approved' | 'pending' | 'rejected'. Server RLS is the real gate; this just drives the UI. */
 let profile = null, approval = 'none', pendingCount = 0, profPromise = null, authReadyPromise = null;
+let authSubscription = null, pendingGateDismissedForUser = null;
 let adminUsersCache = [], adminFilter = 'all', adminSearchQuery = '', adminLoading = false;
 
-function isKnownSuperAdmin(u = user) {
-  if (!u || !u.email) return false;
-  const em = String(u.email).toLowerCase().trim();
-  const prefix = em.split('@')[0];
-  return prefix === 'bierbebad' || prefix === 'admin' || em === 'bierbebad@gmail.com' || em === 'bierbebad@mellowchords.local';
+function isKnownSuperAdmin() {
+  return false;
 }
 
 function getUserRole(p = profile) {
-  if (p && isKnownSuperAdmin(p)) return 'admin';
   if (!p) return 'user';
   if (p.role === 'admin' || p.role === 'user') return p.role;
   return p.is_admin ? 'admin' : 'user';
 }
 
 function isUserActive(p = profile) {
-  if (p && isKnownSuperAdmin(p)) return true;
   return !p || p.is_active !== false;
 }
 
@@ -4299,7 +4408,6 @@ function cloudOn() {
 
 function isAdminUser() {
   if (!user) return false;
-  if (isKnownSuperAdmin(user)) return true;
   if (user.isLocal) {
     return user.role === 'admin' || user.is_admin === true;
   }
@@ -4336,7 +4444,7 @@ function redirectUnauthorizedAdmin(notify = true) {
     document.body.dataset.view = 'home';
   }
   show('home', false);
-  if (matchMedia('(min-width: 920px)').matches && !current) {
+  if (matchMedia('(min-width: 1024px) and (orientation: landscape), (min-width: 1100px)').matches && !current) {
     const firstSong = loadBook()[0] || MOCK_DB[0];
     if (firstSong) openSong(firstSong, firstSong.shift || 0);
   }
@@ -4406,13 +4514,17 @@ const toRow = (s, f) => ({
   original_key: s.original_key || (s.parsedChordSheet && (s.parsedChordSheet.original_key || s.parsedChordSheet.originalKey)) || s.key || '',
   chordpro_content: s.chordpro_content || (s.parsedChordSheet && (s.parsedChordSheet.chordpro_content || s.parsedChordSheet.chordPro)) || '',
   source_domain: s.source_domain || (s.parsedChordSheet && s.parsedChordSheet.source_domain) || (window.MellowChordParser ? window.MellowChordParser.detectSourceDomain(s) : 'unknown'),
-  is_verified: Boolean(s.is_verified || (s.parsedChordSheet && s.parsedChordSheet.is_verified))
+  is_verified: Boolean(s.is_verified || (s.parsedChordSheet && s.parsedChordSheet.is_verified)),
+  sections: Array.isArray(s.sections) ? s.sections : []
 });
 const fromRow = (r, old) => {
   const origKey = r.original_key || r.song_key || (old && (old.original_key || old.key)) || '';
   const cpContent = r.chordpro_content || (old && old.chordpro_content) || '';
   const srcDomain = r.source_domain || (old && old.source_domain) || '';
   const verified = typeof r.is_verified === 'boolean' ? r.is_verified : Boolean(old && old.is_verified);
+  const sections = Array.isArray(r.sections) && r.sections.length
+    ? r.sections
+    : (old && Array.isArray(old.sections) ? old.sections : []);
   return {
     ...(old || {}),
     id: r.id,
@@ -4423,6 +4535,7 @@ const fromRow = (r, old) => {
     chordpro_content: cpContent,
     source_domain: srcDomain,
     is_verified: verified,
+    sections,
     text: r.content,
     src: r.src,
     shift: r.shift,
@@ -4430,14 +4543,19 @@ const fromRow = (r, old) => {
     savedAt: Date.parse(r.updated_at)
   };
 };
-const fromP = r => ({
-  id: r.id,
-  name: r.name,
-  shared: r.is_shared,
-  token: r.share_token,
-  updatedAt: Date.parse(r.updated_at),
-  songIds: (r.playlist_items || []).slice().sort((a, b) => a.position - b.position).map(x => x.song_id)
-});
+const fromP = (r, old) => {
+  const richItems = Array.isArray(r.items_meta) && r.items_meta.length
+    ? r.items_meta
+    : (r.playlist_items || []).slice().sort((a, b) => a.position - b.position).map(x => x.song_id);
+  return {
+    id: r.id,
+    name: r.name,
+    shared: r.is_shared,
+    token: r.share_token,
+    updatedAt: Date.parse(r.updated_at),
+    songIds: richItems.length ? richItems : (old && Array.isArray(old.songIds) ? old.songIds : [])
+  };
+};
 
 function modal(title, build) {
   const ov = mk('div', 'modal'), box = mk('div', 'box'), bar = mk('div', 'row between');
@@ -4448,10 +4566,32 @@ function modal(title, build) {
   ov.appendChild(box);
   document.body.appendChild(ov);
   build(box, () => ov.remove(), ov);
+  return ov;
+}
+
+function clearLocalAccountData() {
+  LS.set(BOOK, []);
+  LS.set(K.favs, []);
+  LS.set(K.pls, []);
+  LS.set(K.meta, { songs: {}, pls: {}, ownerUserId: null });
+  current = null;
+  curPl = null;
+  activeSetlistContext = null;
+  renderSongbook();
+  renderPlaylists();
+}
+
+function closeRequiredLoginModal() {
+  const gate = document.getElementById('requiredLoginModal');
+  if (gate) gate.remove();
 }
 
 function initClient() {
   const c = conf();
+  if (authSubscription && typeof authSubscription.unsubscribe === 'function') {
+    try { authSubscription.unsubscribe(); } catch {}
+    authSubscription = null;
+  }
   sb = null;
   sbErr = '';
   authReadyPromise = null;
@@ -4478,28 +4618,54 @@ function initClient() {
         if (data && data.session && data.session.user) {
           user = data.session.user;
           LS.set(K.localUser, null);
+          closeRequiredLoginModal();
           paintAcct();
           await loadProfile();
+          if (typeof friendsUIInstance !== 'undefined' && friendsUIInstance && document.body.dataset.view === 'friends') {
+            friendsUIInstance.refresh();
+          }
         }
       }).catch(() => {}),
       new Promise(res => setTimeout(res, 3500))
     ]);
-    sb.auth.onAuthStateChange((_e, s) => {
+    const subRes = sb.auth.onAuthStateChange((_e, s) => {
       if (s && s.user) {
+        const prevUserId = user && user.id ? user.id : null;
         user = s.user;
         LS.set(K.localUser, null);
+        closeRequiredLoginModal();
+        if (prevUserId && prevUserId !== user.id) {
+          pendingGateDismissedForUser = null;
+        }
         paintAcct();
-        setTimeout(() => loadProfile().then(syncAll), 0);
+        setTimeout(() => {
+          loadProfile().then(() => {
+            syncAll();
+            if (typeof friendsUIInstance !== 'undefined' && friendsUIInstance && document.body.dataset.view === 'friends') {
+              friendsUIInstance.refresh();
+            }
+          });
+        }, 0);
       } else if (!LS.get(K.localUser, null)) {
         user = null;
         profile = null;
         approval = 'none';
         pendingCount = 0;
         adminUsersCache = [];
+        pendingGateDismissedForUser = null;
         closePendingGate();
+        if (typeof liveRoomUIInstance !== 'undefined' && liveRoomUIInstance && typeof liveRoomUIInstance.leaveRoom === 'function') {
+          liveRoomUIInstance.leaveRoom({ silent: true });
+        }
+        if (typeof friendsUIInstance !== 'undefined' && friendsUIInstance && typeof friendsUIInstance.refresh === 'function') {
+          friendsUIInstance.refresh();
+        }
         paintAcct();
       }
     });
+    if (subRes && subRes.data && subRes.data.subscription) {
+      authSubscription = subRes.data.subscription;
+    }
   } catch (e) {
     sb = null;
     sbErr = 'ตั้งค่าไม่ถูกต้อง: ' + e.message;
@@ -4540,13 +4706,16 @@ function closePendingGate() {
   if (g) g.remove();
 }
 
-function showPendingGate() {
+function showPendingGate(force = false) {
+  if (!force && user && pendingGateDismissedForUser === user.id && approval === 'pending' && isUserActive(profile)) {
+    return;
+  }
   closePendingGate();
   const inactive = profile && !isUserActive(profile);
   const rejected = !inactive && approval === 'rejected';
   const ov = mk('div', 'modal');
   ov.id = 'pendingGate';
-  ov.style.zIndex = '95';
+  ov.style.zIndex = 'var(--z-gate, 1300)';
   ov.setAttribute('role', 'alertdialog');
   const box = mk('div', 'box pendingBox');
   const icon = inactive ? '🚫' : rejected ? '⛔' : '⏳';
@@ -4576,16 +4745,19 @@ function showPendingGate() {
       toast('บัญชีพร้อมใช้งานแล้ว ✔ กำลังซิงก์…');
       syncAll();
     } else if (!isUserActive(profile)) {
-      showPendingGate();
+      showPendingGate(true);
       toast('บัญชียังถูกระงับการใช้งานอยู่', true);
     } else if (approval === 'pending' || approval === 'rejected') {
-      showPendingGate();
+      showPendingGate(true);
       toast(approval === 'pending' ? 'ยังรออนุมัติอยู่' : 'บัญชีถูกปฏิเสธ', approval === 'rejected');
     }
   }, 'primary');
   row.append(
     chk,
-    btn('📱 ใช้งานในเครื่องระหว่างรอ', () => ov.remove()),
+    btn('📱 ใช้งานในเครื่องระหว่างรอ', () => {
+      if (user) pendingGateDismissedForUser = user.id;
+      ov.remove();
+    }),
     btn('ออกจากระบบ', () => doSignOut(), 'danger')
   );
   box.appendChild(row);
@@ -4622,32 +4794,6 @@ function loadProfile() {
     } catch {
       approval = ['approved', 'pending', 'rejected'].includes(prev) ? prev : 'none';
     }
-    if (isKnownSuperAdmin(user)) {
-      approval = 'approved';
-      if (profile) {
-        if (profile.role !== 'admin' || !profile.is_admin || profile.status !== 'approved') {
-          profile.role = 'admin';
-          profile.is_admin = true;
-          profile.status = 'approved';
-          if (sb && !user.isLocal) {
-            sb.from('profiles').update({ role: 'admin', is_admin: true, status: 'approved', approved_at: new Date().toISOString() }).eq('id', user.id).then(() => {}).catch(() => {});
-          }
-        }
-      } else if (sb && !user.isLocal) {
-        const admProfile = {
-          id: user.id,
-          email: user.email || '',
-          username: (user.email || '').split('@')[0] || 'admin',
-          role: 'admin',
-          is_admin: true,
-          is_active: true,
-          status: 'approved',
-          approved_at: new Date().toISOString()
-        };
-        profile = admProfile;
-        sb.from('profiles').upsert(admProfile).then(() => {}).catch(() => {});
-      }
-    }
     if ((profile && !isUserActive(profile)) || approval === 'pending' || approval === 'rejected') {
       showPendingGate();
     } else {
@@ -4672,16 +4818,31 @@ async function refreshPendingCount() {
 }
 
 async function doSignOut() {
-  if (sb && user && !user.isLocal) await sb.auth.signOut().catch(() => {});
+  const wasCloud = Boolean(user && !user.isLocal);
+  if (sb && wasCloud) await sb.auth.signOut().catch(() => {});
   LS.set(K.localUser, null);
-  LS.set(K.meta, { songs: {}, pls: {} });
   user = null;
   profile = null;
   approval = 'none';
   pendingCount = 0;
   adminUsersCache = [];
+  pendingGateDismissedForUser = null;
+  if (wasCloud) {
+    clearLocalAccountData();
+  } else {
+    LS.set(K.meta, { songs: {}, pls: {}, ownerUserId: null });
+  }
+  if (typeof liveRoomUIInstance !== 'undefined' && liveRoomUIInstance && typeof liveRoomUIInstance.leaveRoom === 'function') {
+    liveRoomUIInstance.leaveRoom({ silent: true });
+  }
+  if (typeof friendsUIInstance !== 'undefined' && friendsUIInstance && typeof friendsUIInstance.refresh === 'function') {
+    friendsUIInstance.refresh();
+  }
   closePendingGate();
   paintAcct();
+  if (document.body.dataset.view === 'song' || document.body.dataset.view === 'playlist') {
+    show('home', false);
+  }
   toast('ออกจากระบบแล้ว');
 }
 
@@ -5448,6 +5609,7 @@ function signInLocalProfile(email, forceAdmin = false) {
 function openAcct(opts = {}) {
   const requiredGate = Boolean(opts && opts.required && (!user || user.isLocal));
   modal(requiredGate ? '🔐 เข้าสู่ระบบ / สมัครสมาชิกเพื่อใช้งาน' : '👤 บัญชีผู้ใช้ & ตั้งค่า', (box, close, ov) => {
+    if (requiredGate && ov) ov.id = 'requiredLoginModal';
     const body = mk('div');
     box.appendChild(body);
     const draw = () => {
@@ -5462,15 +5624,19 @@ function openAcct(opts = {}) {
       }
 
       const noticeBox = mk('div', 'noticeBanner');
+      const noticeText = mk('div');
+      noticeText.innerHTML = `📢 <b>อัปเดตระบบ ${escapeHtml(CURRENT_VERSION)}:</b> ${escapeHtml(RELEASE_NOTICES[0] ? RELEASE_NOTICES[0].title : '')}`;
       noticeBox.append(
-        mk('div', null, `📢 <b>อัปเดตระบบ ${escapeHtml(CURRENT_VERSION)}:</b> ${escapeHtml(RELEASE_NOTICES[0] ? RELEASE_NOTICES[0].title : '')}`),
+        noticeText,
         btn('ดูประกาศอัปเดต', () => { close(); openNoticeModal(true); }, 'small primary')
       );
       body.appendChild(noticeBox);
 
       const guideBox = mk('div', 'userGuideBanner');
+      const guideText = mk('div');
+      guideText.innerHTML = '📖 <b>คู่มือการใช้งาน &amp; แนะนำปุ่มสำคัญ</b> (เข้าใจง่ายใน 1 นาที พร้อมบอกหน้าที่ทุกปุ่ม)';
       guideBox.append(
-        mk('div', null, '📖 <b>คู่มือการใช้งาน & แนะนำปุ่มสำคัญ</b> (เข้าใจง่ายใน 1 นาที พร้อมบอกหน้าที่ทุกปุ่ม)'),
+        guideText,
         btn('เปิดคู่มือ', () => { close(); openUserGuideModal(); }, 'small')
       );
       body.appendChild(guideBox);
@@ -5592,10 +5758,14 @@ function openAcct(opts = {}) {
             const msg = mk('div', 'err');
             const b1 = btn('🔑 เข้าสู่ระบบ', () => go(false), 'primary small');
             const b2 = btn('📝 สมัครสมาชิกใหม่ (รอแอดมินอนุมัติ)', () => switchTab('signup'), 'small secondary');
+            const bOffline = btn('📱 ใช้งานออฟไลน์ในเครื่อง', () => {
+              close();
+              toast('กำลังใช้งานโหมดออฟไลน์ในเครื่อง (เข้าสู่ระบบภายหลังเพื่อซิงก์คลาวด์ได้)');
+            }, 'small ghost');
 
             const btnWrap = mk('div', 'row');
             btnWrap.style.flexWrap = 'wrap';
-            btnWrap.append(b1, b2);
+            btnWrap.append(b1, b2, bOffline);
 
             const switchPrompt = mk('div', 'small dim');
             switchPrompt.style.marginTop = '12px';
@@ -5648,20 +5818,6 @@ function openAcct(opts = {}) {
                 if (error) {
                   msg.textContent = error.message;
                   return;
-                }
-
-                if (up && data && data.user) {
-                  try {
-                    await sb.from('profiles').upsert({
-                      id: data.user.id,
-                      email: emailVal,
-                      username: rawIdentity,
-                      status: 'pending',
-                      role: 'user',
-                      is_admin: false,
-                      is_active: true
-                    });
-                  } catch {}
                 }
 
                 if (data && data.session) {
@@ -5782,22 +5938,6 @@ function openAcct(opts = {}) {
                   return;
                 }
 
-                if (data && data.user) {
-                  try {
-                    await sb.from('profiles').upsert({
-                      id: data.user.id,
-                      email: emailVal,
-                      username: usernameVal,
-                      status: 'pending',
-                      role: 'user',
-                      is_admin: false,
-                      is_active: true
-                    });
-                  } catch (upsertErr) {
-                    console.warn('Profile client-side upsert warning:', upsertErr);
-                  }
-                }
-
                 if (data && data.session) {
                   user = data.session.user;
                   LS.set(K.localUser, null);
@@ -5895,7 +6035,9 @@ async function pushImages(m, list) {
 
 function cloudDelImgs(ids) {
   if (!cloudOn() || !ids || !ids.length) return;
-  sb.storage.from(BUCKET).remove(ids.map(i => user.id + '/' + i + '.jpg')).catch(() => {});
+  const localIds = ids.filter(i => typeof i === 'string' && i && !/^(https?:|data:|blob:)/i.test(i));
+  if (!localIds.length) return;
+  sb.storage.from(BUCKET).remove(localIds.map(i => user.id + '/' + i + '.jpg')).catch(() => {});
 }
 
 function needsSync() {
@@ -5909,12 +6051,13 @@ function needsSync() {
   );
 }
 
-let st;
+let st, syncFailCount = 0;
 const schedSync = () => {
   clearTimeout(st);
+  const delay = syncFailCount > 0 ? Math.min(60000, 2500 * Math.pow(2, syncFailCount)) : 2500;
   st = setTimeout(() => {
     if (needsSync()) syncAll();
-  }, 2500);
+  }, delay);
 };
 
 async function syncAll() {
@@ -5925,7 +6068,17 @@ async function syncAll() {
   }
   syncing = true;
   setStatus('sync');
-  const m = getMeta(), f = favs();
+  const m = getMeta();
+  if (m.ownerUserId && m.ownerUserId !== user.id) {
+    LS.set(BOOK, []);
+    LS.set(K.favs, []);
+    LS.set(K.pls, []);
+    m.songs = {};
+    m.pls = {};
+    m.imgs = {};
+  }
+  m.ownerUserId = user.id;
+  const f = favs();
   try {
     const { data: cs, error: e1 } = await sb.from('songs').select('*');
     if (e1) throw e1;
@@ -5981,7 +6134,7 @@ async function syncAll() {
       add.forEach(n => have.has(n.id) || cur.push(n));
       saveBook(cur);
     }
-    setFavs(f);
+    LS.set(K.favs, [...f]);
 
     const { data: cp, error: e2 } = await sb.from('playlists').select('*,playlist_items(song_id,position)');
     if (e2) throw e2;
@@ -6005,7 +6158,7 @@ async function syncAll() {
       const newer = mm ? c.updated_at !== mm.cu : Date.parse(c.updated_at) > (p.updatedAt || 0);
       if (dirty && !(newer && !mm)) pup.push(p);
       else if (newer) {
-        const n = fromP(c);
+        const n = fromP(c, p);
         prep.set(p.id, n);
         m.pls[n.id] = { h: plH(n), cu: c.updated_at };
       }
@@ -6018,7 +6171,12 @@ async function syncAll() {
       }
     }
     for (const p of pup) {
-      const { data, error } = await sb.from('playlists').upsert({ id: p.id, user_id: user.id, name: p.name, is_shared: !(!p.shared), share_token: p.token || null }, { onConflict: 'id' }).select('id,updated_at');
+      const plPayload = { id: p.id, user_id: user.id, name: p.name, is_shared: !(!p.shared), share_token: p.token || null, items_meta: p.songIds || [] };
+      let { data, error } = await sb.from('playlists').upsert(plPayload, { onConflict: 'id' }).select('id,updated_at');
+      if (error && /column .* does not exist|Could not find the .* column|PGRST204/i.test(String(error.message || error.code || ''))) {
+        const { items_meta: _omit, ...legacyPlPayload } = plPayload;
+        ({ data, error } = await sb.from('playlists').upsert(legacyPlPayload, { onConflict: 'id' }).select('id,updated_at'));
+      }
       if (error) throw error;
       const { error: e3 } = await sb.from('playlist_items').delete().eq('playlist_id', p.id);
       if (e3) throw e3;
@@ -6040,8 +6198,10 @@ async function syncAll() {
       padd.forEach(n => have.has(n.id) || cur.push(n));
       setPls(cur);
     }
+    syncFailCount = 0;
     setStatus('ok');
   } catch (e) {
+    syncFailCount = Math.min(syncFailCount + 1, 5);
     console.warn('[Sync] Cloud unavailable, running in local mode:', e);
     setStatus('err');
   } finally {
@@ -6051,7 +6211,7 @@ async function syncAll() {
     renderSongbook();
     if (!$('#plView').hidden) renderPlView();
     if (typeof liveRoomUIInstance !== 'undefined' && liveRoomUIInstance && typeof liveRoomUIInstance.syncLinkedSetlist === 'function') {
-      liveRoomUIInstance.syncLinkedSetlist();
+      liveRoomUIInstance.syncLinkedSetlist(null, { silent: true });
     }
     if (current) paintFav();
   }
@@ -6137,7 +6297,7 @@ function mutPl(id, fn) {
   setPls(P);
   renderPlaylists();
   if (typeof liveRoomUIInstance !== 'undefined' && liveRoomUIInstance && typeof liveRoomUIInstance.syncLinkedSetlist === 'function') {
-    liveRoomUIInstance.syncLinkedSetlist(id);
+    liveRoomUIInstance.syncLinkedSetlist(id, { silent: true });
   }
   schedSync();
   return p;
@@ -6838,8 +6998,12 @@ function delPlaylist(id) {
 }
 
 $('#plBtn').onclick = () => {
+  if (!current || !current.song) return;
   const song = current.song;
-  if (!loadBook().some(s => s.id === song.id)) $('#saveBtn').click();
+  if (!loadBook().some(s => s.id === song.id)) {
+    if (typeof saveCurrentSongDirect === 'function') saveCurrentSongDirect(true);
+    else $('#saveBtn').click();
+  }
   modal('➕ เพิ่มเพลงเข้าสคริปต์ / Setlist', box => {
     const body = mk('div');
     box.appendChild(body);
@@ -7695,6 +7859,30 @@ if (window.MellowChordDualView && typeof window.MellowChordDualView.createDualVi
   }
 }
 
+async function syncSongViewLightboxToSong(target) {
+  const lb = $('#lightbox');
+  if (!lb || lb.hidden || !target) return;
+  const imgs = Array.isArray(target.images) ? target.images : [];
+  if (!imgs.length) {
+    if ($('#lbClose')) $('#lbClose').click();
+    else lb.hidden = true;
+    return;
+  }
+  const first = imgs[0];
+  if (typeof first === 'string' && /^(https?:|data:|blob:)/i.test(first)) {
+    setLightboxImgSrc(first);
+  } else if (typeof first === 'string') {
+    try {
+      const b = await getImg(first);
+      if (b instanceof Blob && current && current.song && current.song.id === target.id && !lb.hidden) {
+        const u = URL.createObjectURL(b);
+        galUrls.push(u);
+        setLightboxImgSrc(u);
+      }
+    } catch {}
+  }
+}
+
 // 3) MIDI Footswitch Controller & Settings UI
 function navigateSongByMidi(direction) {
   // Priority: Real-time Live Room MIDI Sync (Host broadcasts to all / Member locked or local)
@@ -7715,10 +7903,12 @@ function navigateSongByMidi(direction) {
     activeSetlistContext.index = nextIdx;
     const target = activeSetlistContext.songs[nextIdx];
     let startShift = typeof target.shift === 'number' && !isNaN(target.shift) ? target.shift : 0;
-    if (target.targetKey && target.key) {
-      startShift = calcKeyShift(target.key, target.targetKey);
+    const origKey = target.original_key || target.key || detectKey(target.text || '');
+    if (target.targetKey && origKey) {
+      startShift = calcKeyShift(origKey, target.targetKey);
     }
     openSong(target, startShift);
+    syncSongViewLightboxToSong(target);
     toast(`🎹 MIDI ${direction > 0 ? '⏭' : '⏮'} ${target.title}`);
     return;
   }
@@ -7734,6 +7924,7 @@ function navigateSongByMidi(direction) {
   }
   const target = book[targetIdx];
   openSong(target, target.shift || 0);
+  syncSongViewLightboxToSong(target);
   toast(`🎹 MIDI ${direction > 0 ? '⏭' : '⏮'} ${target.title}`);
 }
 
@@ -7749,7 +7940,12 @@ if (window.MellowMidi && typeof window.MellowMidi.useMidiFootswitch === 'functio
     onNextSong: () => navigateSongByMidi(1),
     onPrevSong: () => navigateSongByMidi(-1)
   });
-  midiControllerInstance.init();
+  // Auto-init Web MIDI only if already granted (prevents unsolicited permission prompts in Firefox)
+  if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+    navigator.permissions.query({ name: 'midi' }).then(res => {
+      if (res && res.state === 'granted') midiControllerInstance.init();
+    }).catch(() => {});
+  }
 
   const midiSlot = $('#midiHeaderSlot');
   if (midiSlot && typeof window.MellowMidi.createStatusBadge === 'function') {
@@ -8097,6 +8293,293 @@ function openLiveRoomSongPicker({ room, existingSongs = [], onAddSong }) {
   });
 }
 
+async function refetchSongImageByTitleAndArtist(song) {
+  if (!song || !song.title) throw new Error('ไม่พบชื่อเพลงสำหรับค้นหา');
+
+  // Fast path 0: If song already has a Chordtabs page URL or _ctSongId, try resolving its true image URL directly via Jina first
+  const directCtUrl = (song.src && song.src.includes('chordtabs.in.th'))
+    ? song.src
+    : (song._ctSongId ? `https://chordtabs.in.th/${song._ctSongId}/` : '');
+  if (directCtUrl) {
+    try {
+      const meta = await resolveChordtabsMetaViaJina(directCtUrl, 5000);
+      if (meta && meta.chordImgUrl) {
+        const ok = await verifyImageUrlLoads(meta.chordImgUrl, 5000);
+        if (ok) {
+          song.images = [meta.chordImgUrl];
+          song.src = directCtUrl;
+          autoSaveSearchedSongToLibrary(song);
+          return { ...song, images: [meta.chordImgUrl] };
+        }
+      }
+    } catch (_) {}
+  }
+
+  const queries = [];
+  const cleanTitle = String(song.title || '').replace(/\s*\(.*?\)\s*/g, ' ').trim() || song.title.trim();
+  const fullQ = `${song.title} ${song.artist || ''}`.trim();
+  if (fullQ) queries.push(fullQ);
+  if (song.artist && song.title.trim() && song.title.trim() !== fullQ) {
+    queries.push(song.title.trim());
+  }
+  if (cleanTitle && !queries.includes(cleanTitle)) {
+    queries.push(cleanTitle);
+  }
+
+  let webResults = [];
+  for (const q of queries) {
+    try {
+      const resp = await searchRealWebChords(q, { forceWeb: true });
+      const list = Array.isArray(resp) ? resp : (resp && Array.isArray(resp.results) ? resp.results : []);
+      const webOnly = list.filter(it => it && it.source !== 'builtin' && (it.url || it.src));
+      if (webOnly.length) {
+        webResults = webOnly.map(it => ({ ...it, url: it.url || it.src }));
+        const hasCt = webResults.some(it => it.isChordtabs || (it.domain && it.domain.includes('chordtabs')) || (it.url && it.url.includes('chordtabs.in.th')));
+        if (hasCt) break;
+      }
+    } catch (_) {}
+  }
+
+  if (!webResults.length) {
+    throw new Error(`ไม่พบผลการค้นหาจาก Chordtabs สำหรับ “${fullQ}”`);
+  }
+
+  const ctCandidates = webResults.filter(it => it.isChordtabs || (it.domain && it.domain.includes('chordtabs')) || (it.url && it.url.includes('chordtabs.in.th')));
+  const ordered = [...ctCandidates, ...webResults.filter(it => !ctCandidates.includes(it))];
+  let loaded = null;
+  for (const candidate of ordered.slice(0, 4)) {
+    try {
+      const res = await loadRealWebChordResult(candidate, webResults);
+      if (res && res._metaPromise) {
+        try {
+          const meta = await Promise.race([
+            res._metaPromise,
+            new Promise(resolve => setTimeout(() => resolve(null), 4500))
+          ]);
+          if (meta && meta.chordImgUrl) {
+            res.images = [meta.chordImgUrl];
+          }
+        } catch (_) {}
+      }
+      if (res && Array.isArray(res.images) && res.images.length) {
+        let verified = await verifySongImagesReady(res);
+        if (!verified && res.src && res.src.includes('chordtabs.in.th')) {
+          try {
+            const meta2 = await resolveChordtabsMetaViaJina(res.src, 4500);
+            if (meta2 && meta2.chordImgUrl && await verifyImageUrlLoads(meta2.chordImgUrl, 4500)) {
+              res.images = [meta2.chordImgUrl];
+              verified = true;
+            }
+          } catch (_) {}
+        }
+        if (verified) {
+          loaded = res;
+          break;
+        }
+      }
+    } catch (_) {}
+  }
+  if (!loaded || !Array.isArray(loaded.images) || !loaded.images.length) {
+    throw new Error('ไม่พบไฟล์ภาพคอร์ดที่โหลดได้จาก Chordtabs');
+  }
+
+  song.images = loaded.images.slice();
+  if (loaded._ctSongId) song._ctSongId = loaded._ctSongId;
+  if (loaded.src) song.src = loaded.src;
+  autoSaveSearchedSongToLibrary(song);
+  if (current && current.song && (current.song.id === song.id || current.song === song)) {
+    current.song.images = loaded.images.slice();
+    if (loaded._ctSongId) current.song._ctSongId = loaded._ctSongId;
+  }
+  return loaded;
+}
+
+function verifyImageUrlLoads(url, timeoutMs = 4500) {
+  return new Promise(resolve => {
+    if (!url || typeof Image === 'undefined') {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const done = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    const im = new Image();
+    im.referrerPolicy = 'no-referrer';
+    im.onload = () => done(im.naturalWidth > 0);
+    im.onerror = () => {
+      if (/^https?:\/\//i.test(url) && !url.includes('wsrv.nl') && !url.includes('weserv.nl')) {
+        const proxyUrl = 'https://wsrv.nl/?url=' + encodeURIComponent(url) + '&output=webp&q=85&w=1400&we';
+        const im2 = new Image();
+        im2.crossOrigin = 'anonymous';
+        im2.onload = () => done(im2.naturalWidth > 0);
+        im2.onerror = () => done(false);
+        im2.src = proxyUrl;
+      } else {
+        done(false);
+      }
+    };
+    im.src = url;
+  });
+}
+
+async function verifySongImagesReady(song) {
+  if (!song || !Array.isArray(song.images) || !song.images.length) return false;
+  const validEntries = [];
+  for (const raw of song.images) {
+    if (typeof raw !== 'string') continue;
+    const entry = raw.trim();
+    if (!entry) continue;
+    if (/^(?:data:|blob:)/i.test(entry)) {
+      validEntries.push(entry);
+      continue;
+    }
+    if (/^(?:img-|ct-img-)/i.test(entry)) {
+      try {
+        const blob = await Promise.race([
+          getImg(entry),
+          new Promise(resolve => setTimeout(() => resolve(null), 2500))
+        ]);
+        if (blob instanceof Blob && blob.size > 0) {
+          validEntries.push(entry);
+          continue;
+        }
+      } catch (_) {}
+      const ctMatch = entry.match(/^ct-img-(\d+)$/i);
+      if (ctMatch) {
+        const ctUrl = `https://chordtabs.in.th/img/nm/${ctMatch[1]}.png`;
+        const ok = await verifyImageUrlLoads(ctUrl, 4000);
+        if (ok) validEntries.push(ctUrl);
+      }
+      continue;
+    }
+    if (/^https?:\/\//i.test(entry)) {
+      const ok = await verifyImageUrlLoads(entry, 4500);
+      if (ok) validEntries.push(entry);
+    }
+  }
+  if (validEntries.length) {
+    song.images = validEntries;
+    return true;
+  }
+  return false;
+}
+
+async function signHostUploadedImagesForCloud(song) {
+  if (!song || !Array.isArray(song.images) || !song.images.length || !cloudOn() || !sb || !user) return;
+  const resolved = [];
+  for (const entry of song.images) {
+    if (typeof entry === 'string' && /^img-/i.test(entry)) {
+      try {
+        const path = `${user.id}/${entry}.jpg`;
+        const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(path, 43200);
+        if (!error && data && data.signedUrl) {
+          resolved.push(data.signedUrl);
+          continue;
+        }
+      } catch (_) {}
+    }
+    resolved.push(entry);
+  }
+  song.images = resolved;
+}
+
+async function prepareSetlistImagesForLiveRoom(rawSongs, onProgress) {
+  const list = Array.isArray(rawSongs) ? rawSongs.map(s => (s ? { ...s } : s)) : [];
+  const total = list.length;
+  if (!total) return list;
+
+  let done = 0;
+  const book = loadBook();
+  let bookDirty = false;
+  const concurrency = 3;
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < total) {
+      const idx = cursor++;
+      const song = list[idx];
+      if (!song || song.type === 'break') {
+        done++;
+        if (typeof onProgress === 'function') onProgress(done, total, song);
+        continue;
+      }
+
+      // 1) Sync latest images from local songbook if missing on snapshot
+      if ((!Array.isArray(song.images) || !song.images.length) && song.id) {
+        const match = book.find(b => b && b.id === song.id);
+        if (match && Array.isArray(match.images) && match.images.length) {
+          song.images = match.images.slice();
+          if (match._ctSongId && !song._ctSongId) song._ctSongId = match._ctSongId;
+          if (match.src && !song.src) song.src = match.src;
+        }
+      }
+
+      // 2) Derive initial Chordtabs URL if images still empty
+      if ((!Array.isArray(song.images) || !song.images.length) && song._ctSongId) {
+        song.images = [`https://chordtabs.in.th/img/nm/${song._ctSongId}.png`];
+      }
+      if ((!Array.isArray(song.images) || !song.images.length) && song.src) {
+        const m = String(song.src).match(/chordtabs\.in\.th\/(\d+)/i);
+        if (m) {
+          song._ctSongId = m[1];
+          song.images = [`https://chordtabs.in.th/img/nm/${m[1]}.png`];
+        }
+      }
+
+      // 3) Actually verify images load (not 404 or missing IndexedDB blob)
+      let ready = await verifySongImagesReady(song);
+
+      // 4) If broken/404 and we have a Chordtabs source URL, try resolving legacy chordImgUrl via Jina
+      if (!ready && song.src && song.src.includes('chordtabs.in.th') && navigator.onLine !== false) {
+        try {
+          const meta = await resolveChordtabsMetaViaJina(song.src, 4000);
+          if (meta && meta.chordImgUrl) {
+            const ok = await verifyImageUrlLoads(meta.chordImgUrl, 4500);
+            if (ok) {
+              song.images = [meta.chordImgUrl];
+              ready = true;
+              const bIdx = book.findIndex(b => b && b.id === song.id);
+              if (bIdx >= 0) {
+                book[bIdx] = { ...book[bIdx], images: [meta.chordImgUrl] };
+                bookDirty = true;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 5) Still missing or broken? Re-fetch from Chordtabs by title & artist and save
+      if (!ready && song.title && navigator.onLine !== false) {
+        try {
+          await Promise.race([
+            refetchSongImageByTitleAndArtist(song),
+            new Promise(resolve => setTimeout(resolve, 6500))
+          ]);
+        } catch (_) {}
+      }
+
+      // 6) Generate signed URLs for Host-uploaded img-* storage entries so band members can view them
+      await signHostUploadedImagesForCloud(song);
+
+      done++;
+      if (typeof onProgress === 'function') onProgress(done, total, song);
+    }
+  }
+
+  const workers = [];
+  for (let w = 0; w < Math.min(concurrency, total); w++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+  if (bookDirty) saveBook(book);
+  return list;
+}
+
 if (window.MellowLiveRoomService && window.MellowLiveRoomUI) {
   liveRoomServiceInstance = window.MellowLiveRoomService.createService({
     getSupabase: () => sb,
@@ -8104,273 +8587,20 @@ if (window.MellowLiveRoomService && window.MellowLiveRoomUI) {
     isCloudActive: () => cloudOn()
   });
 
-  async function refetchSongImageByTitleAndArtist(song) {
-    if (!song || !song.title) throw new Error('ไม่พบชื่อเพลงสำหรับค้นหา');
-
-    // Fast path 0: If song already has a Chordtabs page URL or _ctSongId, try resolving its true image URL directly via Jina first
-    const directCtUrl = (song.src && song.src.includes('chordtabs.in.th'))
-      ? song.src
-      : (song._ctSongId ? `https://chordtabs.in.th/${song._ctSongId}/` : '');
-    if (directCtUrl) {
-      try {
-        const meta = await resolveChordtabsMetaViaJina(directCtUrl, 5000);
-        if (meta && meta.chordImgUrl) {
-          const ok = await verifyImageUrlLoads(meta.chordImgUrl, 5000);
-          if (ok) {
-            song.images = [meta.chordImgUrl];
-            song.src = directCtUrl;
-            autoSaveSearchedSongToLibrary(song);
-            return { ...song, images: [meta.chordImgUrl] };
-          }
-        }
-      } catch (_) {}
-    }
-
-    const queries = [];
-    const cleanTitle = String(song.title || '').replace(/\s*\(.*?\)\s*/g, ' ').trim() || song.title.trim();
-    const fullQ = `${song.title} ${song.artist || ''}`.trim();
-    if (fullQ) queries.push(fullQ);
-    if (song.artist && song.title.trim() && song.title.trim() !== fullQ) {
-      queries.push(song.title.trim());
-    }
-    if (cleanTitle && !queries.includes(cleanTitle)) {
-      queries.push(cleanTitle);
-    }
-
-    let webResults = [];
-    for (const q of queries) {
-      try {
-        const resp = await searchRealWebChords(q, { forceWeb: true });
-        const list = Array.isArray(resp) ? resp : (resp && Array.isArray(resp.results) ? resp.results : []);
-        const webOnly = list.filter(it => it && it.source !== 'builtin' && (it.url || it.src));
-        if (webOnly.length) {
-          webResults = webOnly.map(it => ({ ...it, url: it.url || it.src }));
-          const hasCt = webResults.some(it => it.isChordtabs || (it.domain && it.domain.includes('chordtabs')) || (it.url && it.url.includes('chordtabs.in.th')));
-          if (hasCt) break;
-        }
-      } catch (_) {}
-    }
-
-    if (!webResults.length) {
-      throw new Error(`ไม่พบผลการค้นหาจาก Chordtabs สำหรับ “${fullQ}”`);
-    }
-
-    const ctCandidates = webResults.filter(it => it.isChordtabs || (it.domain && it.domain.includes('chordtabs')) || (it.url && it.url.includes('chordtabs.in.th')));
-    const ordered = [...ctCandidates, ...webResults.filter(it => !ctCandidates.includes(it))];
-    let loaded = null;
-    for (const candidate of ordered.slice(0, 4)) {
-      try {
-        const res = await loadRealWebChordResult(candidate, webResults);
-        if (res && res._metaPromise) {
-          try {
-            const meta = await Promise.race([
-              res._metaPromise,
-              new Promise(resolve => setTimeout(() => resolve(null), 4500))
-            ]);
-            if (meta && meta.chordImgUrl) {
-              res.images = [meta.chordImgUrl];
-            }
-          } catch (_) {}
-        }
-        if (res && Array.isArray(res.images) && res.images.length) {
-          // Verify that at least one image genuinely loads (or resolve via Jina if direct /img/nm/<id>.png 404s)
-          let verified = await verifySongImagesReady(res);
-          if (!verified && res.src && res.src.includes('chordtabs.in.th')) {
-            try {
-              const meta2 = await resolveChordtabsMetaViaJina(res.src, 4500);
-              if (meta2 && meta2.chordImgUrl && await verifyImageUrlLoads(meta2.chordImgUrl, 4500)) {
-                res.images = [meta2.chordImgUrl];
-                verified = true;
-              }
-            } catch (_) {}
-          }
-          if (verified) {
-            loaded = res;
-            break;
-          }
-        }
-      } catch (_) {}
-    }
-    if (!loaded || !Array.isArray(loaded.images) || !loaded.images.length) {
-      throw new Error('ไม่พบไฟล์ภาพคอร์ดที่โหลดได้จาก Chordtabs');
-    }
-
-    song.images = loaded.images.slice();
-    if (loaded._ctSongId) song._ctSongId = loaded._ctSongId;
-    if (loaded.src) song.src = loaded.src;
-    autoSaveSearchedSongToLibrary(song);
-    if (current && current.song && (current.song.id === song.id || current.song === song)) {
-      current.song.images = loaded.images.slice();
-      if (loaded._ctSongId) current.song._ctSongId = loaded._ctSongId;
-    }
-    return loaded;
-  }
-
-  function verifyImageUrlLoads(url, timeoutMs = 4500) {
-    return new Promise(resolve => {
-      if (!url || typeof Image === 'undefined') {
-        resolve(false);
-        return;
-      }
-      let settled = false;
-      const done = ok => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(ok);
-      };
-      const timer = setTimeout(() => done(false), timeoutMs);
-      const im = new Image();
-      im.referrerPolicy = 'no-referrer';
-      im.onload = () => done(im.naturalWidth > 0);
-      im.onerror = () => {
-        if (/^https?:\/\//i.test(url) && !url.includes('wsrv.nl') && !url.includes('weserv.nl')) {
-          const proxyUrl = 'https://wsrv.nl/?url=' + encodeURIComponent(url) + '&output=webp&q=85&w=1400&we';
-          const im2 = new Image();
-          im2.crossOrigin = 'anonymous';
-          im2.onload = () => done(im2.naturalWidth > 0);
-          im2.onerror = () => done(false);
-          im2.src = proxyUrl;
-        } else {
-          done(false);
-        }
-      };
-      im.src = url;
-    });
-  }
-
-  async function verifySongImagesReady(song) {
-    if (!song || !Array.isArray(song.images) || !song.images.length) return false;
-    const validEntries = [];
-    for (const raw of song.images) {
-      if (typeof raw !== 'string') continue;
-      const entry = raw.trim();
-      if (!entry) continue;
-      if (/^(?:data:|blob:)/i.test(entry)) {
-        validEntries.push(entry);
-        continue;
-      }
-      if (/^(?:img-|ct-img-)/i.test(entry)) {
-        try {
-          const blob = await Promise.race([
-            getImg(entry),
-            new Promise(resolve => setTimeout(() => resolve(null), 2500))
-          ]);
-          if (blob instanceof Blob && blob.size > 0) {
-            validEntries.push(entry);
-            continue;
-          }
-        } catch (_) {}
-        const ctMatch = entry.match(/^ct-img-(\d+)$/i);
-        if (ctMatch) {
-          const ctUrl = `https://chordtabs.in.th/img/nm/${ctMatch[1]}.png`;
-          const ok = await verifyImageUrlLoads(ctUrl, 4000);
-          if (ok) validEntries.push(ctUrl);
-        }
-        continue;
-      }
-      if (/^https?:\/\//i.test(entry)) {
-        const ok = await verifyImageUrlLoads(entry, 4500);
-        if (ok) validEntries.push(entry);
-      }
-    }
-    if (validEntries.length) {
-      song.images = validEntries;
-      return true;
-    }
-    return false;
-  }
-
-  async function prepareSetlistImagesForLiveRoom(rawSongs, onProgress) {
-    const list = Array.isArray(rawSongs) ? rawSongs.map(s => (s ? { ...s } : s)) : [];
-    const total = list.length;
-    if (!total) return list;
-
-    let done = 0;
-    const book = loadBook();
-    let bookDirty = false;
-    const concurrency = 3;
-    let cursor = 0;
-
-    async function worker() {
-      while (cursor < total) {
-        const idx = cursor++;
-        const song = list[idx];
-        if (!song || song.type === 'break') {
-          done++;
-          if (typeof onProgress === 'function') onProgress(done, total, song);
-          continue;
-        }
-
-        // 1) Sync latest images from local songbook if missing on snapshot
-        if ((!Array.isArray(song.images) || !song.images.length) && song.id) {
-          const match = book.find(b => b && b.id === song.id);
-          if (match && Array.isArray(match.images) && match.images.length) {
-            song.images = match.images.slice();
-            if (match._ctSongId && !song._ctSongId) song._ctSongId = match._ctSongId;
-            if (match.src && !song.src) song.src = match.src;
-          }
-        }
-
-        // 2) Derive initial Chordtabs URL if images still empty
-        if ((!Array.isArray(song.images) || !song.images.length) && song._ctSongId) {
-          song.images = [`https://chordtabs.in.th/img/nm/${song._ctSongId}.png`];
-        }
-        if ((!Array.isArray(song.images) || !song.images.length) && song.src) {
-          const m = String(song.src).match(/chordtabs\.in\.th\/(\d+)/i);
-          if (m) {
-            song._ctSongId = m[1];
-            song.images = [`https://chordtabs.in.th/img/nm/${m[1]}.png`];
-          }
-        }
-
-        // 3) Actually verify images load (not 404 or missing IndexedDB blob)
-        let ready = await verifySongImagesReady(song);
-
-        // 4) If broken/404 and we have a Chordtabs source URL, try resolving legacy chordImgUrl via Jina
-        if (!ready && song.src && song.src.includes('chordtabs.in.th') && navigator.onLine !== false) {
-          try {
-            const meta = await resolveChordtabsMetaViaJina(song.src, 4000);
-            if (meta && meta.chordImgUrl) {
-              const ok = await verifyImageUrlLoads(meta.chordImgUrl, 4500);
-              if (ok) {
-                song.images = [meta.chordImgUrl];
-                ready = true;
-                const bIdx = book.findIndex(b => b && b.id === song.id);
-                if (bIdx >= 0) {
-                  book[bIdx] = { ...book[bIdx], images: [meta.chordImgUrl] };
-                  bookDirty = true;
-                }
-              }
-            }
-          } catch (_) {}
-        }
-
-        // 5) Still missing or broken? Re-fetch from Chordtabs by title & artist and save
-        if (!ready && song.title && navigator.onLine !== false) {
-          try {
-            await Promise.race([
-              refetchSongImageByTitleAndArtist(song),
-              new Promise(resolve => setTimeout(resolve, 6500))
-            ]);
-          } catch (_) {}
-        }
-
-        done++;
-        if (typeof onProgress === 'function') onProgress(done, total, song);
-      }
-    }
-
-    const workers = [];
-    for (let w = 0; w < Math.min(concurrency, total); w++) {
-      workers.push(worker());
-    }
-    await Promise.all(workers);
-    if (bookDirty) saveBook(book);
-    return list;
-  }
-
   const lrBlobUrlCache = new Map();
+  const MAX_LR_BLOB_CACHE = 40;
+  function setLrBlobCache(key, url) {
+    if (lrBlobUrlCache.size >= MAX_LR_BLOB_CACHE) {
+      const oldestKey = lrBlobUrlCache.keys().next().value;
+      const oldestUrl = lrBlobUrlCache.get(oldestKey);
+      lrBlobUrlCache.delete(oldestKey);
+      if (oldestUrl && oldestUrl.startsWith('blob:')) {
+        try { URL.revokeObjectURL(oldestUrl); } catch {}
+      }
+    }
+    lrBlobUrlCache.set(key, url);
+  }
+
   liveRoomUIInstance = window.MellowLiveRoomUI.createLiveRoomUI({
     service: liveRoomServiceInstance,
     friendsService: friendsServiceInstance,
@@ -8388,7 +8618,7 @@ if (window.MellowLiveRoomService && window.MellowLiveRoomUI) {
         const blob = await getImg(key);
         if (blob instanceof Blob && blob.size > 0) {
           const url = URL.createObjectURL(blob);
-          lrBlobUrlCache.set(key, url);
+          setLrBlobCache(key, url);
           return url;
         }
       } catch (_) {}
@@ -8485,19 +8715,34 @@ paintAcct();
 renderPlaylists();
 renderPopularChips();
 renderSongbook();
-route();
+const isCloudDeepLink = location.hash.startsWith('#/live') || location.hash === '#/friends';
+if (!isCloudDeepLink) {
+  route();
+}
 registerPWA();
 checkVersionNotice();
 
 Promise.resolve(authReadyPromise).then(() => {
+  if (isCloudDeepLink) {
+    route();
+  }
   if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+  if (navigator.onLine === false) return;
   if (location.hash.startsWith('#/s/') || location.hash.startsWith('#/p/') || isAdminRouteUrl()) return;
   if (!user || user.isLocal || user.local) {
     openAcct({ required: true });
   }
 });
 
-if (matchMedia('(min-width: 920px)').matches && !current && !isAdminRouteUrl() && !location.hash.startsWith('#/p/') && !location.hash.startsWith('#/s/')) {
+if (
+  matchMedia('(min-width: 1024px) and (orientation: landscape), (min-width: 1100px)').matches &&
+  !current &&
+  !isAdminRouteUrl() &&
+  !location.hash.startsWith('#/p/') &&
+  !location.hash.startsWith('#/s/') &&
+  !location.hash.startsWith('#/live') &&
+  location.hash !== '#/friends'
+) {
   const firstSong = loadBook()[0] || MOCK_DB[0];
   if (firstSong) openSong(firstSong, firstSong.shift || 0);
 }

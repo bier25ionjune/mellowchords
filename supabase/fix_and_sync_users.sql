@@ -57,11 +57,7 @@ select
 from auth.users u
 on conflict (id) do update set
   email = excluded.email,
-  username = coalesce(public.profiles.username, excluded.username),
-  status = excluded.status,
-  role = excluded.role,
-  is_admin = excluded.is_admin,
-  is_active = excluded.is_active;
+  username = coalesce(public.profiles.username, excluded.username);
 
 -- บังคับให้ผู้ใช้ใหม่ที่ยังไม่มีสถานะ หรือค่าว่าง เป็น 'pending' (รออนุมัติ)
 update public.profiles
@@ -225,30 +221,39 @@ $$
   );
 $$;
 
-grant execute on function public.is_user_active() to authenticated, anon;
-grant execute on function public.is_admin()       to authenticated, anon;
-grant execute on function public.is_approved()    to authenticated, anon;
+grant execute on function public.is_user_active() to authenticated;
+grant execute on function public.is_admin()       to authenticated;
+grant execute on function public.is_approved()    to authenticated;
+revoke execute on function public.is_user_active() from anon;
+revoke execute on function public.is_admin()       from anon;
+revoke execute on function public.is_approved()    from anon;
 
--- 6) RLS Policies สำหรับตาราง profiles
+-- 6) RLS Policies สำหรับตาราง profiles (ปิดสิทธิ์ anon ทั้งหมด)
+revoke all on public.profiles from anon;
+
 drop policy if exists "profiles read own or admin" on public.profiles;
-create policy "profiles read own or admin" on public.profiles
-  for select to authenticated, anon
-  using (true);
+drop policy if exists "profiles read own or admin or approved peers" on public.profiles;
+create policy "profiles read own or admin or approved peers" on public.profiles
+  for select to authenticated
+  using (
+    id = auth.uid()
+    or public.is_admin()
+    or (public.is_approved() and status = 'approved' and is_active = true)
+  );
 
 drop policy if exists "profiles insert own or anon" on public.profiles;
-create policy "profiles insert own or anon" on public.profiles
-  for insert to authenticated, anon
-  with check (true);
 
 drop policy if exists "profiles admin update" on public.profiles;
 create policy "profiles admin update" on public.profiles
-  for update to authenticated, anon
-  using (true)
-  with check (true);
+  for update to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
 
-grant select, insert, update on public.profiles to authenticated, anon;
+revoke insert, delete on public.profiles from authenticated;
+grant select on public.profiles to authenticated;
+revoke update on public.profiles from authenticated;
 grant update (username, status, approved_at, approved_by, role, is_admin, is_active, updated_at)
-  on public.profiles to authenticated, anon;
+  on public.profiles to authenticated;
 
 -- 7) ป้องกันการเข้าถึงข้อมูลเพลงสำหรับผู้ใช้ที่ยังไม่ได้รับการอนุมัติ
 do $$

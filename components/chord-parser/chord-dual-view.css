@@ -584,7 +584,7 @@
 .cvm-overlay {
   position: fixed;
   inset: 0;
-  z-index: 9800;
+  z-index: var(--z-verify, 1050);
   background: rgba(5, 5, 8, 0.86);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);

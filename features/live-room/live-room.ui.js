@@ -18,8 +18,8 @@
 
   function normShift(n) {
     var x = Math.trunc(Number(n) || 0);
-    if (x > 11) return 11;
-    if (x < -11) return -11;
+    if (x > 12) return 12;
+    if (x < -12) return -12;
     return x;
   }
 
@@ -53,6 +53,7 @@
     var setlistBulkMode = false;
     var setlistSelectedIndices = new Set();
     var setlistReorderMode = false;
+    var roomSetlistCustomized = false;
     var autoRecoveryInFlight = new Map();
     var autoRecoveryAttempts = new Map();
     var lastScrolledSongIdx = -1;
@@ -127,7 +128,9 @@
       localKeyShift = normShift(room.current_key_shift || 0);
       setlistBulkMode = false;
       setlistReorderMode = false;
+      roomSetlistCustomized = false;
       setlistSelectedIndices.clear();
+      autoRecoveryAttempts.clear();
       lastScrolledSongIdx = -1;
       connectionStatus = 'connecting';
       var savedMode = '';
@@ -178,8 +181,8 @@
           var keyChanged = nextShift !== activeRoom.current_key_shift;
           var modeChanged = Boolean(nextMode && nextMode !== activeRoom.display_mode);
 
-          // Skip redundant DOM re-render if heartbeat poll returned identical state
-          if (!songChanged && !keyChanged && !modeChanged && payload.source === 'heartbeat') {
+          // Skip redundant DOM re-render and lightbox resets on identical state broadcasts/echoes
+          if (!songChanged && !keyChanged && !modeChanged) {
             return;
           }
 
@@ -205,7 +208,7 @@
             }
           }
           render();
-          if (!localOverride && songs[nextIdx]) {
+          if (!localOverride && songs[nextIdx] && (songChanged || modeChanged)) {
             syncLightboxToSong(songs[nextIdx], nextIdx);
           }
         },
@@ -257,10 +260,11 @@
     async function syncLinkedSetlist(changedPlId, opts) {
       var silent = Boolean(opts && opts.silent);
       if (!activeRoom) {
-        if (rootEl) render();
+        if (rootEl && !silent) render();
         return false;
       }
       if (!isHost || !activeRoom.setlist_id) return false;
+      if (silent && roomSetlistCustomized) return false;
       var sid = String(activeRoom.setlist_id);
       if (changedPlId) {
         var rawTarget = sid.startsWith('pl:') ? sid.slice(3) : sid;
@@ -274,7 +278,7 @@
       var prevSongs = getSnapshotSongs();
       var prevSig = prevSongs.map(function (s) { return (s.id || '') + ':' + (s.targetKey || '') + ':' + (s.shift || 0); }).join('|');
       var nextSig = latestSongs.map(function (s) { return (s.id || '') + ':' + (s.targetKey || '') + ':' + (s.shift || 0); }).join('|');
-      if (prevSig === nextSig && silent) return false;
+      if (prevSig === nextSig) return false;
 
       var curSongId = activeRoom.current_song_id || (prevSongs[activeRoom.current_song_index || 0] && prevSongs[activeRoom.current_song_index || 0].id) || null;
       var syncedSnapshot = await service.broadcastRoomSetlist(activeRoom, latestSongs);
@@ -312,6 +316,7 @@
         onToast('เพลง "' + song.title + '" อยู่ในเซ็ตของห้องนี้แล้ว');
         return;
       }
+      roomSetlistCustomized = true;
       currentSongs.push(song);
       var syncedSnapshot = await service.broadcastRoomSetlist(activeRoom, currentSongs);
       activeRoom.setlist_snapshot = syncedSnapshot && syncedSnapshot.length ? syncedSnapshot : currentSongs;
@@ -319,7 +324,8 @@
       render();
     }
 
-    async function leaveRoom() {
+    async function leaveRoom(opts) {
+      var silent = Boolean(opts && opts.silent);
       service.unsubscribe();
       activeRoom = null;
       isHost = false;
@@ -327,17 +333,27 @@
       stageWide = false;
       setlistBulkMode = false;
       setlistReorderMode = false;
+      roomSetlistCustomized = false;
       setlistSelectedIndices.clear();
+      autoRecoveryAttempts.clear();
       lastScrolledSongIdx = -1;
       onlineMembers = [];
       if (onUpdateLightboxImage) {
         try { onUpdateLightboxImage('', { close: true }); } catch (_) {}
       }
-      await refreshLobbyData();
+      if (!silent) {
+        await refreshLobbyData();
+      } else if (rootEl) {
+        render();
+      }
     }
 
     function syncLightboxToSong(target, targetIndex) {
       if (!onUpdateLightboxImage || !target) return;
+      if (displayMode === 'text') {
+        onUpdateLightboxImage('', { close: true });
+        return;
+      }
       var songs = getSnapshotSongs();
       var idx = typeof targetIndex === 'number' ? targetIndex : getDisplayedIndex();
       var syncMeta = { songs: songs, currentIndex: idx };
@@ -356,17 +372,25 @@
       }
 
       if (!firstImg) {
-        onUpdateLightboxImage('', syncMeta);
-        if (onRefetchSongImage) {
-          onRefetchSongImage(target).then(function (loaded) {
-            if (loaded && Array.isArray(loaded.images) && loaded.images.length) {
-              target.images = loaded.images.slice();
-              if (getDisplayedIndex() === idx) {
-                onUpdateLightboxImage(loaded.images[0], { songs: getSnapshotSongs(), currentIndex: idx });
-              }
-            }
-          }).catch(function () {});
+        if (!onRefetchSongImage) {
+          onUpdateLightboxImage('', { close: true });
+          return;
         }
+        onUpdateLightboxImage('', syncMeta);
+        onRefetchSongImage(target).then(function (loaded) {
+          if (loaded && Array.isArray(loaded.images) && loaded.images.length) {
+            target.images = loaded.images.slice();
+            if (activeRoom && getDisplayedIndex() === idx && displayMode !== 'text') {
+              onUpdateLightboxImage(loaded.images[0], { songs: getSnapshotSongs(), currentIndex: idx });
+            }
+          } else if (activeRoom && getDisplayedIndex() === idx) {
+            onUpdateLightboxImage('', { close: true });
+          }
+        }).catch(function () {
+          if (activeRoom && getDisplayedIndex() === idx) {
+            onUpdateLightboxImage('', { close: true });
+          }
+        });
         return;
       }
 
@@ -379,11 +403,12 @@
         onUpdateLightboxImage(firstImg, syncMeta);
       } else if (resolveImageUrl) {
         resolveImageUrl(firstImg).then(function (u) {
+          if (!activeRoom || getDisplayedIndex() !== idx || displayMode === 'text') return;
           if (u) {
             onUpdateLightboxImage(u, syncMeta);
           } else if (onRefetchSongImage) {
             onRefetchSongImage(target).then(function (loaded) {
-              if (loaded && Array.isArray(loaded.images) && loaded.images.length && getDisplayedIndex() === idx) {
+              if (loaded && Array.isArray(loaded.images) && loaded.images.length && activeRoom && getDisplayedIndex() === idx && displayMode !== 'text') {
                 target.images = loaded.images.slice();
                 onUpdateLightboxImage(loaded.images[0], { songs: getSnapshotSongs(), currentIndex: idx });
               }
@@ -1206,6 +1231,7 @@
         activeRoom.setlist_snapshot = songs;
         activeRoom.current_song_index = nextCurIdx;
         localSongIndex = nextCurIdx;
+        roomSetlistCustomized = true;
         render();
 
         var synced = await service.broadcastRoomSetlist(activeRoom, songs);
@@ -1281,6 +1307,7 @@
               });
             }
             function onMoveEv(ev) {
+              if (!srcRow.isConnected) return;
               clearOver();
               var hit = document.elementFromPoint(ev.clientX, ev.clientY);
               var overEl = hit ? hit.closest('[data-lr-reorder-idx]') : null;
@@ -1293,6 +1320,7 @@
               window.removeEventListener('pointermove', onMoveEv);
               window.removeEventListener('pointerup', onUpEv);
               window.removeEventListener('pointercancel', onUpEv);
+              if (!srcRow.isConnected) return;
               srcRow.classList.remove('is-dragging');
               clearOver();
               if (!isNaN(fromIdx) && !isNaN(targetIdx) && targetIdx !== fromIdx) {
@@ -1344,6 +1372,7 @@
             onToast('กรุณาติ๊กเลือกเพลงที่ต้องการลบก่อน', true);
             return;
           }
+          roomSetlistCustomized = true;
           var songs = getSnapshotSongs();
           var curPlaying = songs[activeRoom.current_song_index || 0] || null;
           var curPlayingId = activeRoom.current_song_id || (curPlaying && curPlaying.id) || null;
@@ -1439,41 +1468,58 @@
       }
 
       async function autoRecoverSongImage(songIdx, statusEl) {
-        var songs = getSnapshotSongs();
-        var targetSong = songs[songIdx];
+        if (!activeRoom) return false;
+        var startRoomId = activeRoom.id;
+        var initialSongs = getSnapshotSongs();
+        var targetSong = initialSongs[songIdx];
         if (!targetSong || !onRefetchSongImage) return false;
-        var key = targetSong.id || targetSong.title || String(songIdx);
+        var targetSongId = targetSong.id || null;
+        var key = startRoomId + ':' + (targetSongId || targetSong.title || String(songIdx));
         if (autoRecoveryInFlight.has(key)) return autoRecoveryInFlight.get(key);
 
         var job = (async function () {
           var prevTries = autoRecoveryAttempts.get(key) || 0;
           for (var attempt = prevTries + 1; attempt <= 5; attempt++) {
             autoRecoveryAttempts.set(key, attempt);
-            if (!activeRoom) return false;
+            if (!activeRoom || activeRoom.id !== startRoomId) return false;
             if (statusEl && statusEl.isConnected) {
               statusEl.textContent = '⏳ กำลังดาวน์โหลดภาพคอร์ดอัตโนมัติ (รอบที่ ' + attempt + '/5)…';
             }
             try {
               var loaded = await onRefetchSongImage(targetSong);
+              if (!activeRoom || activeRoom.id !== startRoomId) return false;
               if (loaded && Array.isArray(loaded.images) && loaded.images.length) {
-                targetSong.images = loaded.images.slice();
-                if (loaded._ctSongId) targetSong._ctSongId = loaded._ctSongId;
-                if (loaded.src) targetSong.src = loaded.src;
+                var latestSongs = getSnapshotSongs().slice();
+                var liveIdx = targetSongId
+                  ? latestSongs.findIndex(function (s) { return s && s.id === targetSongId; })
+                  : songIdx;
+                if (liveIdx < 0 || liveIdx >= latestSongs.length) return false;
+                var liveTarget = Object.assign({}, latestSongs[liveIdx], {
+                  images: loaded.images.slice()
+                });
+                if (loaded._ctSongId) liveTarget._ctSongId = loaded._ctSongId;
+                if (loaded.src) liveTarget.src = loaded.src;
+                latestSongs[liveIdx] = liveTarget;
+                activeRoom.setlist_snapshot = latestSongs;
                 autoRecoveryAttempts.delete(key);
-                if (isHost && activeRoom && typeof service.broadcastRoomSetlist === 'function') {
-                  var synced = await service.broadcastRoomSetlist(activeRoom, songs);
-                  if (synced && synced.length) activeRoom.setlist_snapshot = synced;
+                if (isHost && activeRoom && activeRoom.id === startRoomId && typeof service.broadcastRoomSetlist === 'function') {
+                  try {
+                    var synced = await service.broadcastRoomSetlist(activeRoom, latestSongs);
+                    if (activeRoom && activeRoom.id === startRoomId && synced && synced.length) {
+                      activeRoom.setlist_snapshot = synced;
+                    }
+                  } catch (_) {}
                 }
-                if (activeRoom && getDisplayedIndex() === songIdx) {
+                if (activeRoom && activeRoom.id === startRoomId && getDisplayedIndex() === liveIdx) {
                   render();
-                  syncLightboxToSong(targetSong, songIdx);
+                  syncLightboxToSong(liveTarget, liveIdx);
                 }
                 return true;
               }
             } catch (_) {}
             await new Promise(function (r) { setTimeout(r, Math.min(4000, 1200 * attempt)); });
           }
-          if (activeRoom && getDisplayedIndex() === songIdx) {
+          if (activeRoom && activeRoom.id === startRoomId && getDisplayedIndex() === songIdx) {
             render();
           }
           return false;
@@ -1544,7 +1590,11 @@
           delete imgEl.dataset.errShown;
           imgEl.dataset.fallbackStep = '0';
           var orig = imgEl.dataset.origSrc || imgEl.src;
-          if (orig) imgEl.src = orig + (orig.includes('?') ? '&' : '?') + '_t=' + Date.now();
+          if (orig) {
+            imgEl.src = /^https?:\/\//i.test(orig)
+              ? (orig + (orig.includes('?') ? '&' : '?') + '_t=' + Date.now())
+              : orig;
+          }
         };
         row.appendChild(retryBtn);
         if (onRefetchSongImage) {
@@ -1656,6 +1706,9 @@
             });
           }
         };
+        if (img.src && img.complete && img.naturalWidth === 0) {
+          img.onerror();
+        }
       });
 
       var copyBtn = rootEl.querySelector('#lrCopyCodeBtn');
@@ -1672,9 +1725,19 @@
       var closeBtn = rootEl.querySelector('#lrCloseRoomBtn');
       if (closeBtn) {
         closeBtn.onclick = async function () {
-          await service.closeRoom(activeRoom);
-          onToast('ปิดห้อง Live Room แล้ว');
-          await leaveRoom();
+          if (!activeRoom) return;
+          if (typeof confirm === 'function' && !confirm('ยืนยันปิดห้อง Live Room นี้? สมาชิกทุกคนในวงจะถูกออกจากห้องทันที')) {
+            return;
+          }
+          closeBtn.disabled = true;
+          try {
+            await service.closeRoom(activeRoom);
+            onToast('ปิดห้อง Live Room แล้ว');
+            await leaveRoom();
+          } catch (err) {
+            onToast('ปิดห้องไม่สำเร็จ: ' + ((err && err.message) || err), true);
+            if (closeBtn.isConnected) closeBtn.disabled = false;
+          }
         };
       }
 

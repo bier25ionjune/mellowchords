@@ -1629,9 +1629,12 @@
 
               if (res.ok) {
                 const data = await res.json();
-                const txt = data && data.candidates && data.candidates[0] &&
-                  data.candidates[0].content && data.candidates[0].content.parts &&
-                  data.candidates[0].content.parts[0] ? data.candidates[0].content.parts[0].text : '';
+                const parts = (data && data.candidates && data.candidates[0] &&
+                  data.candidates[0].content && Array.isArray(data.candidates[0].content.parts))
+                  ? data.candidates[0].content.parts
+                  : [];
+                const answerPart = parts.find(function (p) { return p && !p.thought && typeof p.text === 'string' && p.text.trim(); }) || parts[parts.length - 1];
+                const txt = answerPart && answerPart.text ? answerPart.text : '';
                 const payload = extractJsonPayload(txt);
                 payload.modelUsed = model;
                 return payload;
@@ -1751,10 +1754,14 @@
       : cfg.provider;
 
     if (trimmedKey && (effectiveProvider === 'gemini' || effectiveProvider === 'openai')) {
+      const rawModel = String(cfg.model || '').trim();
+      const matchedModel = effectiveProvider === 'openai'
+        ? (rawModel && !/^gemini/i.test(rawModel) ? rawModel : 'gpt-4o-mini')
+        : (rawModel && !/^gpt-/i.test(rawModel) ? rawModel : 'gemini-2.5-flash');
       const activeCfg = Object.assign({}, cfg, {
         provider: effectiveProvider,
         apiKey: trimmedKey,
-        model: cfg.model || (effectiveProvider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini')
+        model: matchedModel
       });
       context.onProgress('กำลังส่งภาพให้ Vision AI (' + (effectiveProvider === 'gemini' ? 'Gemini Flash' : 'OpenAI') + ') แกะเป็น ChordPro...', 45);
       try {
@@ -1779,17 +1786,11 @@
           const invokePromise = sb.functions.invoke('parse-chord-image', {
             body: {
               imageBase64: base64,
-              image_base64: base64,
               model: cfg.model || 'gemini-2.5-flash',
-              provider: cfg.model || 'gemini-2.5-flash',
               mimeType: mimeType,
-              mime_type: mimeType,
               sourceDomain: context.sourceDomain,
-              source_domain: context.sourceDomain,
               song_title: (context.song && context.song.title) || '',
-              artist: (context.song && context.song.artist) || '',
-              correctionRules: context.memory.correctionRules,
-              verifiedExamples: context.memory.verifiedExamples
+              artist: (context.song && context.song.artist) || ''
             }
           });
           const timeoutPromise = new Promise(function (_resolve, reject) {

@@ -80,8 +80,8 @@
 
   function clampDbShift(n) {
     var x = Math.trunc(Number(n) || 0);
-    if (x > 11) return 11;
-    if (x < -11) return -11;
+    if (x > 12) return 12;
+    if (x < -12) return -12;
     return x;
   }
 
@@ -293,28 +293,42 @@
         try {
           var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key);
           var upper = key.toUpperCase().replace(/[^A-Z0-9-]/g, '');
-          var q = sb
-            .from('live_rooms')
-            .select('*')
-            .eq('is_active', true);
-          if (isUuid) {
-            q = q.eq('id', key);
-          } else {
-            q = q.eq('room_code', upper);
-          }
-          var res = await q.limit(1).maybeSingle();
-          if (res.error) throw res.error;
-          if (!res.data) throw new Error('ไม่พบห้องที่เปิดอยู่ด้วยโค้ดนี้');
+          var room = null;
 
-          var room = res.data;
+          // Prefer SECURITY DEFINER RPC (works even when live_rooms SELECT is restricted to members)
+          if (typeof sb.rpc === 'function') {
+            var rpcRes = await sb.rpc('join_live_room_by_code', { p_code: isUuid ? key : upper });
+            if (!rpcRes.error && rpcRes.data) {
+              room = Array.isArray(rpcRes.data) ? (rpcRes.data[0] || null) : rpcRes.data;
+            } else if (rpcRes.error && !/could not find the function|does not exist|PGRST202|42883/i.test(String(rpcRes.error.message || rpcRes.error.code || ''))) {
+              throw rpcRes.error;
+            }
+          }
+
+          if (!room) {
+            var q = sb
+              .from('live_rooms')
+              .select('*')
+              .eq('is_active', true);
+            if (isUuid) {
+              q = q.eq('id', key);
+            } else {
+              q = q.eq('room_code', upper);
+            }
+            var res = await q.limit(1).maybeSingle();
+            if (res.error) throw res.error;
+            if (!res.data) throw new Error('ไม่พบห้องที่เปิดอยู่ด้วยโค้ดนี้');
+            room = res.data;
+            if (room.host_id !== me.id) {
+              await sb
+                .from('live_room_members')
+                .upsert({ room_id: room.id, user_id: me.id, role: 'member', status: 'joined' }, { onConflict: 'room_id,user_id' });
+            }
+          }
+
           if (!room.display_mode) {
             var snapMode = extractSnapshotDisplayMode(room.setlist_snapshot);
             if (snapMode) room.display_mode = snapMode;
-          }
-          if (room.host_id !== me.id) {
-            await sb
-              .from('live_room_members')
-              .upsert({ room_id: room.id, user_id: me.id, role: 'member', status: 'joined' }, { onConflict: 'room_id,user_id' });
           }
           return { mode: 'cloud', room: room };
         } catch (err) {
@@ -502,12 +516,22 @@
           }, delay);
         }
 
-        function openCloudChannel(trigger) {
-          if (!activeRoomId || activeRoomId !== room.id || isConnecting) return;
+        var connectTimeoutTimer = null;
+        function clearConnectTimeout() {
+          if (connectTimeoutTimer) {
+            clearTimeout(connectTimeoutTimer);
+            connectTimeoutTimer = null;
+          }
+        }
+
+        function openCloudChannel(trigger, forceReopen) {
+          if (!activeRoomId || activeRoomId !== room.id) return;
+          if (isConnecting && !forceReopen) return;
           if (reconnectTimer) {
             clearTimeout(reconnectTimer);
             reconnectTimer = null;
           }
+          clearConnectTimeout();
           isConnecting = true;
           detachActiveChannel();
 
@@ -648,45 +672,60 @@
           );
 
           activeChannel = ch;
-          ch.subscribe(async function (status) {
-            if (activeChannel !== ch) return;
-            isConnecting = false;
-            if (status === 'SUBSCRIBED') {
-              var wasReconnect = reconnectAttempts > 0 || trigger !== 'init';
-              reconnectAttempts = 0;
-              onConnectionStatus('connected', wasReconnect ? 'reconnected' : 'init');
-              try {
-                await ch.track({
-                  user_id: me.id,
-                  tab_id: clientTabId,
-                  username: displayName,
-                  role: role,
-                  online_at: new Date().toISOString()
-                });
-              } catch (_) {}
-              if (role !== 'host') {
-                // Immediately pull latest DB state + ask Host for live display_mode
-                performCatchupSync(wasReconnect ? 'reconnected' : 'initial_sync');
-                try {
-                  ch.send({ type: 'broadcast', event: 'member_request_sync', payload: { ts: Date.now() } });
-                } catch (_) {}
-              }
-            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-              scheduleReconnect(status);
+          connectTimeoutTimer = setTimeout(function () {
+            if (activeChannel === ch && isConnecting) {
+              isConnecting = false;
+              scheduleReconnect('connect_timeout');
             }
-          });
+          }, 10000);
+
+          try {
+            ch.subscribe(async function (status) {
+              if (activeChannel !== ch) return;
+              clearConnectTimeout();
+              isConnecting = false;
+              if (status === 'SUBSCRIBED') {
+                var wasReconnect = reconnectAttempts > 0 || trigger !== 'init';
+                reconnectAttempts = 0;
+                onConnectionStatus('connected', wasReconnect ? 'reconnected' : 'init');
+                try {
+                  await ch.track({
+                    user_id: me.id,
+                    tab_id: clientTabId,
+                    username: displayName,
+                    role: role,
+                    online_at: new Date().toISOString()
+                  });
+                } catch (_) {}
+                if (role !== 'host') {
+                  // Immediately pull latest DB state + ask Host for live display_mode
+                  performCatchupSync(wasReconnect ? 'reconnected' : 'initial_sync');
+                  try {
+                    ch.send({ type: 'broadcast', event: 'member_request_sync', payload: { ts: Date.now() } });
+                  } catch (_) {}
+                }
+              } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                scheduleReconnect(status);
+              }
+            });
+          } catch (subErr) {
+            clearConnectTimeout();
+            isConnecting = false;
+            scheduleReconnect('subscribe_throw');
+          }
         }
 
         activeReconnectTriggerFn = function (why) {
           if (!activeRoomId || activeRoomId !== room.id) return;
+          var force = why === 'manual_resync' || why === 'online';
           var chState = activeChannel && activeChannel.state;
-          if (!activeChannel || (chState && chState !== 'joined' && chState !== 'joining')) {
+          if (force || !activeChannel || (chState && chState !== 'joined' && chState !== 'joining')) {
             reconnectAttempts = 0;
-            openCloudChannel(why || 'manual_resync');
+            openCloudChannel(why || 'manual_resync', force);
           }
         };
 
-        openCloudChannel('init');
+        openCloudChannel('init', false);
 
         // Watchdog Heartbeat Polling every 4.5s for both Host (channel health) and Members (DB catch-up + channel health)
         heartbeatTimer = setInterval(function () {
@@ -709,7 +748,7 @@
           var onWinOnline = function () {
             if (!activeRoomId || activeRoomId !== room.id) return;
             reconnectAttempts = 0;
-            openCloudChannel('online');
+            openCloudChannel('online', true);
           };
           var onWinOffline = function () {
             if (!activeRoomId || activeRoomId !== room.id) return;
@@ -722,7 +761,7 @@
               var chState = activeChannel && activeChannel.state;
               if (!activeChannel || (chState && chState !== 'joined' && chState !== 'joining')) {
                 reconnectAttempts = 0;
-                openCloudChannel('visibility_reconnect');
+                openCloudChannel('visibility_reconnect', true);
               } else if (role !== 'host' && activeChannel && typeof activeChannel.send === 'function') {
                 try {
                   activeChannel.send({ type: 'broadcast', event: 'member_request_sync', payload: { ts: Date.now() } });
@@ -734,6 +773,7 @@
           window.addEventListener('offline', onWinOffline);
           document.addEventListener('visibilitychange', onVisChange);
           activeLifecycleCleanups.push(function () {
+            clearConnectTimeout();
             window.removeEventListener('online', onWinOnline);
             window.removeEventListener('offline', onWinOffline);
             document.removeEventListener('visibilitychange', onVisChange);
@@ -881,11 +921,16 @@
           if (nextState.source === 'display_mode' && Array.isArray(room.setlist_snapshot) && room.setlist_snapshot.length) {
             dbUpdate.setlist_snapshot = room.setlist_snapshot;
           }
-          await sb
-            .from('live_rooms')
-            .update(dbUpdate)
-            .eq('id', room.id);
-        } catch (_) {}
+        var stateDbRes = await sb
+          .from('live_rooms')
+          .update(dbUpdate)
+          .eq('id', room.id);
+        if (stateDbRes && stateDbRes.error) {
+          console.warn('[LiveRoom] broadcastRoomState DB update failed:', stateDbRes.error);
+        }
+        } catch (stateDbErr) {
+          console.warn('[LiveRoom] broadcastRoomState DB exception:', stateDbErr);
+        }
       } else {
         var rooms = loadLocalRooms();
         var target = rooms.find(function (r) { return r.id === room.id; });
@@ -933,12 +978,13 @@
 
       if (useCloud() && !String(room.id).startsWith('room-')) {
         var sb = getSupabase();
-        try {
-          await sb
-            .from('live_rooms')
-            .update({ setlist_snapshot: snapshot })
-            .eq('id', room.id);
-        } catch (_) {}
+        var setDbRes = await sb
+          .from('live_rooms')
+          .update({ setlist_snapshot: snapshot })
+          .eq('id', room.id);
+        if (setDbRes && setDbRes.error) {
+          throw new Error(setDbRes.error.message || 'บันทึกเซ็ตลิสต์ลงฐานข้อมูลไม่สำเร็จ');
+        }
       } else {
         var rooms = loadLocalRooms();
         var target = rooms.find(function (r) { return r.id === room.id; });
@@ -968,9 +1014,10 @@
 
       if (useCloud() && !String(room.id).startsWith('room-')) {
         var sb = getSupabase();
-        try {
-          await sb.from('live_rooms').update({ is_active: false }).eq('id', room.id);
-        } catch (_) {}
+        var closeDbRes = await sb.from('live_rooms').update({ is_active: false }).eq('id', room.id);
+        if (closeDbRes && closeDbRes.error) {
+          console.warn('[LiveRoom] closeRoom DB update failed:', closeDbRes.error);
+        }
       } else {
         var rooms = loadLocalRooms();
         var target = rooms.find(function (r) { return r.id === room.id; });

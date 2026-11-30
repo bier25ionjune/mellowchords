@@ -247,7 +247,9 @@
               '</div>' +
               '<div class="fr-actions">' +
                 '<button type="button" class="small primary" data-fr-act="live-group" data-gid="' + esc(g.id) + '">🎤 เปิด Live Room กับวงนี้</button>' +
-                (g.isOwner ? '<button type="button" class="small danger" data-fr-act="delete-group" data-gid="' + esc(g.id) + '">🗑 ลบวง</button>' : '') +
+                (g.isOwner
+                  ? '<button type="button" class="small danger" data-fr-act="delete-group" data-gid="' + esc(g.id) + '">🗑 ลบวง</button>'
+                  : '<button type="button" class="small danger" data-fr-act="leave-group" data-gid="' + esc(g.id) + '">🚪 ออกจากวง</button>') +
               '</div>' +
             '</div>' +
             '<div class="fr-members-wrap">';
@@ -345,15 +347,18 @@
           e.preventDefault();
           var nameEl = rootEl.querySelector('#frNewGroupName');
           var descEl = rootEl.querySelector('#frNewGroupDesc');
+          var submitBtn = createGroupForm.querySelector('button[type="submit"]');
           var name = nameEl ? nameEl.value.trim() : '';
           var desc = descEl ? descEl.value.trim() : '';
           if (!name) return;
+          if (submitBtn) submitBtn.disabled = true;
           try {
             await service.createBandGroup(name, desc);
             onToast('สร้างกรุ๊ปวง "' + name + '" แล้ว 🎸');
             await refresh();
           } catch (err) {
             onToast('สร้างวงไม่สำเร็จ: ' + (err.message || err), true);
+            if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
           }
         };
       }
@@ -361,6 +366,15 @@
       rootEl.querySelectorAll('[data-fr-act]').forEach(function (btn) {
         btn.onclick = async function () {
           var act = btn.dataset.frAct;
+          if (act === 'live-group') {
+            onOpenLiveWithGroup(btn.dataset.gid);
+            return;
+          }
+          if (act === 'remove' && typeof confirm === 'function' && !confirm('ยืนยันลบออกจากรายชื่อเพื่อน?')) return;
+          if (act === 'delete-group' && typeof confirm === 'function' && !confirm('ยืนยันลบกรุ๊ปวงดนตรีนี้?')) return;
+          if (act === 'leave-group' && typeof confirm === 'function' && !confirm('ยืนยันออกจากกรุ๊ปวงดนตรีนี้?')) return;
+
+          btn.disabled = true;
           try {
             if (act === 'add') {
               await service.sendFriendRequest(btn.dataset.uid);
@@ -371,7 +385,6 @@
               onToast('ตอบรับเป็นเพื่อนแล้ว ✔');
               await refresh();
             } else if (act === 'decline') {
-              await service.respondFriendRequest(btn.dataset.id, 'declined');
               await service.removeFriendship(btn.dataset.id);
               onToast('ปฏิเสธคำขอแล้ว');
               await refresh();
@@ -391,15 +404,20 @@
               await service.removeMemberFromBandGroup(btn.dataset.gid, btn.dataset.uid);
               onToast('นำสมาชิกออกจากวงแล้ว');
               await refresh();
+            } else if (act === 'leave-group') {
+              var me = service.getMe();
+              await service.removeMemberFromBandGroup(btn.dataset.gid, me.id);
+              onToast('ออกจากกรุ๊ปวงดนตรีแล้ว');
+              await refresh();
             } else if (act === 'delete-group') {
               await service.deleteBandGroup(btn.dataset.gid);
               onToast('ลบกรุ๊ปวงดนตรีแล้ว');
               await refresh();
-            } else if (act === 'live-group') {
-              onOpenLiveWithGroup(btn.dataset.gid);
             }
           } catch (err) {
             onToast('ดำเนินการไม่สำเร็จ: ' + (err.message || err), true);
+          } finally {
+            if (btn.isConnected) btn.disabled = false;
           }
         };
       });

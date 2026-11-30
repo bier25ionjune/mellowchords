@@ -349,6 +349,20 @@
       boundInputs = [];
     }
 
+    function mappingsConflict(a, b) {
+      if (!a || !b) return false;
+      if (a.type !== b.type || a.number !== b.number) return false;
+      return a.channel === 0 || b.channel === 0 || a.channel === b.channel;
+    }
+
+    function clearConflictingSibling(actionKey, mapping) {
+      if (!mapping) return;
+      var otherKey = actionKey === 'nextSong' ? 'prevSong' : 'nextSong';
+      if (config.mappings[otherKey] && mappingsConflict(mapping, config.mappings[otherKey])) {
+        config.mappings[otherKey] = null;
+      }
+    }
+
     function findMatchedAction(event) {
       var keys = ['nextSong', 'prevSong'];
       for (var i = 0; i < keys.length; i++) {
@@ -395,6 +409,7 @@
         };
 
         config.mappings[targetAction] = learnedMapping;
+        clearConflictingSibling(targetAction, learnedMapping);
         saveStoredConfig(config);
         learningAction = null;
         learnCallback = null;
@@ -437,8 +452,7 @@
 
       if (matchedAction) {
         var elapsedAction = now - (lastActionAt[matchedAction] || 0);
-        var elapsedGlobal = now - lastGlobalTriggerAt;
-        if (elapsedAction < config.debounceMs || elapsedGlobal < config.debounceMs) {
+        if (elapsedAction < config.debounceMs) {
           debounced = true;
         } else {
           lastActionAt[matchedAction] = now;
@@ -501,8 +515,12 @@
         return getState();
       }
 
-      unbindInputs();
       var nextDevices = [];
+      var activeConnectedIds = new Set();
+      var boundById = new Map();
+      for (var b = 0; b < boundInputs.length; b++) {
+        if (boundInputs[b] && boundInputs[b].id) boundById.set(boundInputs[b].id, boundInputs[b]);
+      }
 
       if (midiAccess.inputs && typeof midiAccess.inputs.forEach === 'function') {
         midiAccess.inputs.forEach(function (input) {
@@ -515,20 +533,38 @@
           };
           nextDevices.push(deviceInfo);
 
-          input.onmidimessage = function (msgEvent) {
-            handleMidiBytes(msgEvent && msgEvent.data, {
-              deviceId: input.id,
-              deviceName: deviceInfo.name,
-              simulated: false
-            });
-          };
-          boundInputs.push(input);
+          if (deviceInfo.state === 'connected') {
+            activeConnectedIds.add(input.id);
+            if (!boundById.has(input.id)) {
+              input.onmidimessage = function (msgEvent) {
+                handleMidiBytes(msgEvent && msgEvent.data, {
+                  deviceId: input.id,
+                  deviceName: deviceInfo.name,
+                  simulated: false
+                });
+              };
+              boundById.set(input.id, input);
+            }
+          }
         });
       }
 
+      var nextBound = [];
+      boundById.forEach(function (input, id) {
+        if (activeConnectedIds.has(id)) {
+          nextBound.push(input);
+        } else {
+          try { input.onmidimessage = null; } catch (_) {}
+        }
+      });
+      boundInputs = nextBound;
+
       devices = nextDevices;
-      var connectedCount = devices.filter(function (d) { return d.state === 'connected'; }).length;
-      setStatus(connectedCount > 0 ? 'connected' : 'disconnected');
+      var connectedDevices = devices.filter(function (d) { return d.state === 'connected'; });
+      var isSelectedConnected = config.deviceId === 'all'
+        ? connectedDevices.length > 0
+        : connectedDevices.some(function (d) { return d.id === config.deviceId; });
+      setStatus(isSelectedConnected ? 'connected' : 'disconnected');
       notifySubscribers();
       return getState();
     }
@@ -582,6 +618,13 @@
       }
       if (typeof partial.deviceId === 'string' && partial.deviceId.trim()) {
         config.deviceId = partial.deviceId.trim();
+        if (midiAccess) {
+          var connectedDevices = devices.filter(function (d) { return d.state === 'connected'; });
+          var selOk = config.deviceId === 'all'
+            ? connectedDevices.length > 0
+            : connectedDevices.some(function (d) { return d.id === config.deviceId; });
+          setStatus(selOk ? 'connected' : 'disconnected');
+        }
       }
       if (partial.debounceMs !== undefined) {
         config.debounceMs = clamp(partial.debounceMs, MIN_DEBOUNCE_MS, MAX_DEBOUNCE_MS, config.debounceMs);
@@ -607,7 +650,9 @@
       if (actionKey !== 'nextSong' && actionKey !== 'prevSong') {
         return getConfig();
       }
-      config.mappings[actionKey] = mapping === null ? null : cloneMapping(mapping);
+      var nextMap = mapping === null ? null : cloneMapping(mapping);
+      config.mappings[actionKey] = nextMap;
+      if (nextMap) clearConflictingSibling(actionKey, nextMap);
       saveStoredConfig(config);
       notifySubscribers();
       return getConfig();
@@ -672,7 +717,7 @@
       if (actionKey !== 'nextSong' && actionKey !== 'prevSong') {
         return { ignored: true, reason: 'unknown_action' };
       }
-      var mapping = config.mappings[actionKey] || DEFAULT_CONFIG.mappings[actionKey];
+      var mapping = config.mappings[actionKey];
       if (!mapping) {
         return { ignored: true, reason: 'no_mapping' };
       }

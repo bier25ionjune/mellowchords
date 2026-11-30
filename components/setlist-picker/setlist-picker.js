@@ -312,32 +312,34 @@
     // -------------------------------------------------------------------------
     // Render: Songbook Tab
     // -------------------------------------------------------------------------
-    function handleBookAdd(song) {
-      if (!song || typeof opts.addSongToSetlist !== 'function') return;
+    function handleBookAdd(song, silent) {
+      if (!song || typeof opts.addSongToSetlist !== 'function') return false;
       var ok = opts.addSongToSetlist(opts.setlistId, song);
-      if (ok === false) return;
+      if (ok === false) return false;
 
       var idStr = String(song.id);
       if (state.currentSongIds.indexOf(idStr) === -1) {
         state.currentSongIds.push(idStr);
       }
-      syncHeader();
-      renderBookList();
-      if (state.onlineResults.length) renderOnlineList();
-
-      notifyToast('เพิ่ม "' + (song.title || 'เพลง') + '" เข้าเซ็ตเพลงแล้ว ✔', false);
+      if (!silent) {
+        syncHeader();
+        renderBookList();
+        if (state.onlineResults.length) renderOnlineList();
+        notifyToast('เพิ่ม "' + (song.title || 'เพลง') + '" เข้าเซ็ตเพลงแล้ว ✔', false);
+      }
       notifyChanged({
         action: 'add',
         setlistId: opts.setlistId,
         song: song,
         currentSongIds: state.currentSongIds.slice()
       });
+      return true;
     }
 
-    function handleBookRemove(song) {
-      if (!song || typeof opts.removeSongFromSetlist !== 'function') return;
+    function handleBookRemove(song, silent) {
+      if (!song || typeof opts.removeSongFromSetlist !== 'function') return false;
       var ok = opts.removeSongFromSetlist(opts.setlistId, song.id);
-      if (ok === false) return;
+      if (ok === false) return false;
 
       var idStr = String(song.id);
       state.currentSongIds = state.currentSongIds.filter(function (id) {
@@ -346,17 +348,19 @@
       // Allow re-adding from online results if previously marked added
       state.addedResultKeys.clear();
 
-      syncHeader();
-      renderBookList();
-      if (state.onlineResults.length) renderOnlineList();
-
-      notifyToast('นำ "' + (song.title || 'เพลง') + '" ออกจากเซ็ตแล้ว', false);
+      if (!silent) {
+        syncHeader();
+        renderBookList();
+        if (state.onlineResults.length) renderOnlineList();
+        notifyToast('นำ "' + (song.title || 'เพลง') + '" ออกจากเซ็ตแล้ว', false);
+      }
       notifyChanged({
         action: 'remove',
         setlistId: opts.setlistId,
         song: song,
         currentSongIds: state.currentSongIds.slice()
       });
+      return true;
     }
 
     function renderBookList() {
@@ -431,12 +435,15 @@
           notifyToast('กรุณาติ๊กเลือกเพลงที่ยังไม่อยู่ในเซ็ตก่อน', true);
           return;
         }
+        var addedCount = 0;
         addableSelected.forEach(function (it) {
-          handleBookAdd(it.song);
+          if (handleBookAdd(it.song, true)) addedCount++;
           state.selectedBookIds.delete(it.song.id);
         });
-        notifyToast('เพิ่ม ' + addableSelected.length + ' เพลงเข้าเซ็ตแล้ว ✔', false);
+        syncHeader();
         renderBookList();
+        if (state.onlineResults.length) renderOnlineList();
+        if (addedCount) notifyToast('เพิ่ม ' + addedCount + ' เพลงเข้าเซ็ตแล้ว ✔', false);
       });
       bulkBar.appendChild(bulkAddBtn);
 
@@ -448,12 +455,15 @@
           bulkRemBtn.style.width = 'auto';
           bulkRemBtn.style.padding = '4px 10px';
           bulkRemBtn.addEventListener('click', function () {
+            var remCount = 0;
             removableSelected.forEach(function (it) {
-              handleBookRemove(it.song);
+              if (handleBookRemove(it.song, true)) remCount++;
               state.selectedBookIds.delete(it.song.id);
             });
-            notifyToast('นำออก ' + removableSelected.length + ' เพลงจากเซ็ตแล้ว', false);
+            syncHeader();
             renderBookList();
+            if (state.onlineResults.length) renderOnlineList();
+            if (remCount) notifyToast('นำออก ' + remCount + ' เพลงจากเซ็ตแล้ว', false);
           });
           bulkBar.appendChild(bulkRemBtn);
         }

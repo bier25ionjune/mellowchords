@@ -165,7 +165,9 @@ async function callGeminiVision(
 
           if (res.ok) {
             const data = await res.json();
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const parts = Array.isArray(data?.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts : [];
+            const answerPart = parts.find((p: any) => p && !p.thought && typeof p.text === 'string' && p.text.trim()) || parts[parts.length - 1];
+            const text = answerPart?.text || '';
             const parsed = extractJsonObject(text);
             return { parsed, modelUsed: model };
           }
@@ -255,7 +257,7 @@ Deno.serve(async (req: Request) => {
     const body = await req.json();
     const imageBase64 = String(body.imageBase64 || body.image_base64 || '').replace(/^data:[^;]+;base64,/, '');
     const mimeType = String(body.mimeType || body.mime_type || 'image/png');
-    const sourceDomain = String(body.sourceDomain || body.source_domain || 'chordtabs').trim().toLowerCase() || 'chordtabs';
+    const sourceDomain = String(body.sourceDomain || body.source_domain || 'chordtabs').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 40) || 'chordtabs';
 
     if (!imageBase64) {
       return new Response(JSON.stringify({ error: 'Missing imageBase64 or image_base64' }), {
@@ -263,25 +265,50 @@ Deno.serve(async (req: Request) => {
         headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
       });
     }
-
-    // 1) Fetch learned rules & verified few-shot examples from public.chord_parser_memory
-    let dbRules: CorrectionRule[] = Array.isArray(body.correctionRules || body.correction_rules)
-      ? (body.correctionRules || body.correction_rules)
-      : [];
-    let dbExamples: VerifiedExample[] = Array.isArray(body.verifiedExamples || body.verified_examples)
-      ? (body.verifiedExamples || body.verified_examples)
-      : [];
+    if (imageBase64.length > 8 * 1024 * 1024) {
+      return new Response(JSON.stringify({ error: 'Image payload too large (max ~6MB)' }), {
+        status: 413,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
+      });
+    }
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') || '';
     const authHeader = req.headers.get('Authorization') || '';
 
+    let sb: ReturnType<typeof createClient> | null = null;
     if (supabaseUrl && supabaseAnonKey) {
-      try {
-        const sb = createClient(supabaseUrl, supabaseAnonKey, {
-          global: { headers: authHeader ? { Authorization: authHeader } : {} }
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return new Response(JSON.stringify({ error: 'Authentication required' }), {
+          status: 401,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
         });
+      }
+      sb = createClient(supabaseUrl, supabaseAnonKey, {
+        global: { headers: { Authorization: authHeader } }
+      });
+      const { data: userData, error: authErr } = await sb.auth.getUser();
+      if (authErr || !userData?.user) {
+        return new Response(JSON.stringify({ error: 'Invalid or expired session' }), {
+          status: 401,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
+        });
+      }
+      const { data: approved, error: appErr } = await sb.rpc('is_approved');
+      if (!appErr && approved === false) {
+        return new Response(JSON.stringify({ error: 'Account pending approval or inactive' }), {
+          status: 403,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
+        });
+      }
+    }
 
+    // 1) Fetch learned rules & verified few-shot examples from public.chord_parser_memory (DB-authoritative)
+    let dbRules: CorrectionRule[] = [];
+    let dbExamples: VerifiedExample[] = [];
+
+    if (sb) {
+      try {
         const { data: rows } = await sb
           .from('chord_parser_memory')
           .select('source_domain, entry_type, song_title, original_key, verified_chordpro, correction_rules, quality_score')
@@ -314,7 +341,7 @@ Deno.serve(async (req: Request) => {
           if (collectedExamples.length > 0) dbExamples = collectedExamples.slice(0, 3);
         }
       } catch (_dbErr) {
-        // Proceed with client-supplied memory fallback if table not yet migrated
+        // Proceed without DB memory if table not yet migrated
       }
     }
 

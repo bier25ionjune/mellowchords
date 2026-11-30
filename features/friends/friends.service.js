@@ -94,8 +94,10 @@
             .limit(30);
 
           if (q) {
-            var safe = q.replace(/[%_,]/g, '');
-            req = req.or('username.ilike.%' + safe + '%,email.ilike.%' + safe + '%');
+            var safe = q.replace(/[%_(),*]/g, '');
+            if (safe) {
+              req = req.or('username.ilike.%' + safe + '%,email.ilike.%' + safe + '%');
+            }
           }
 
           var res = await req;
@@ -196,6 +198,35 @@
       if (useCloud()) {
         var sb = getSupabase();
         try {
+          var existingRes = await sb
+            .from('friendships')
+            .select('id, requester_id, addressee_id, status')
+            .or('and(requester_id.eq.' + me.id + ',addressee_id.eq.' + targetUserId + '),and(requester_id.eq.' + targetUserId + ',addressee_id.eq.' + me.id + ')')
+            .limit(1);
+          var existingRow = (!existingRes.error && existingRes.data && existingRes.data[0]) ? existingRes.data[0] : null;
+          if (existingRow) {
+            if (existingRow.status === 'accepted') {
+              throw new Error('เป็นเพื่อนกันอยู่แล้ว');
+            }
+            if (existingRow.status === 'pending') {
+              if (existingRow.addressee_id === me.id) {
+                var accRes = await sb
+                  .from('friendships')
+                  .update({ status: 'accepted' })
+                  .eq('id', existingRow.id)
+                  .eq('addressee_id', me.id)
+                  .select()
+                  .single();
+                if (accRes.error) throw accRes.error;
+                return { mode: 'cloud', friendship: accRes.data };
+              }
+              throw new Error('ส่งคำขอเป็นเพื่อนไปแล้ว กำลังรอการตอบรับ');
+            }
+            if (existingRow.status === 'declined') {
+              await sb.from('friendships').delete().eq('id', existingRow.id);
+            }
+          }
+
           var res = await sb
             .from('friendships')
             .insert({ requester_id: me.id, addressee_id: targetUserId, status: 'pending' })
@@ -246,6 +277,8 @@
             .from('friendships')
             .update({ status: nextStatus })
             .eq('id', friendshipId)
+            .eq('addressee_id', me.id)
+            .eq('status', 'pending')
             .select()
             .single();
           if (res.error) throw res.error;
@@ -258,6 +291,7 @@
       var state = loadLocalState(me);
       var row = state.friendships.find(function (f) { return f.id === friendshipId; });
       if (!row) throw new Error('ไม่พบคำขอเป็นเพื่อนนี้');
+      if (row.addressee_id !== me.id) throw new Error('เฉพาะผู้รับคำขอเท่านั้นที่สามารถตอบรับได้');
       row.status = nextStatus;
       row.updated_at = new Date().toISOString();
       saveLocalState(state);
@@ -457,11 +491,11 @@
         try {
           var res = await sb
             .from('band_group_members')
-            .upsert({ group_id: groupId, user_id: userId, role: 'member', added_by: me.id }, { onConflict: 'group_id,user_id' })
+            .upsert({ group_id: groupId, user_id: userId, role: 'member', added_by: me.id }, { onConflict: 'group_id,user_id', ignoreDuplicates: true })
             .select()
-            .single();
+            .maybeSingle();
           if (res.error) throw res.error;
-          return { mode: 'cloud', member: res.data };
+          return { mode: 'cloud', member: res.data || null };
         } catch (err) {
           if (!isMissingTableError(err)) throw err;
         }

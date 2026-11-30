@@ -1,9 +1,9 @@
 'use strict';
 
-const CACHE_NAME = 'mellowchords-v30';
+const CACHE_NAME = 'mellowchords-v31';
 const IMG_CACHE_NAME = 'mellowchords-imgs-v1';
 const MAX_IMG_CACHE = 150;
-const STATIC_ASSETS = [
+const LOCAL_STATIC_ASSETS = [
   './',
   './index.html',
   './app.css',
@@ -30,17 +30,26 @@ const STATIC_ASSETS = [
   './icon.svg',
   './icon-192.png',
   './icon-512.png',
-  './icon-maskable.png',
+  './icon-maskable.png'
+];
+const EXTERNAL_STATIC_ASSETS = [
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'
 ];
 
-// Install: cache all essential app shell files
+// Install: cache local app shell atomically, and external CDN assets best-effort
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => {
-      return cache.addAll(STATIC_ASSETS).catch(err => {
-        console.warn('[SW] Pre-caching warning:', err);
-      });
+    caches.open(CACHE_NAME).then(async cache => {
+      await Promise.allSettled(
+        LOCAL_STATIC_ASSETS.map(url => cache.add(url).catch(err => {
+          console.warn('[SW] Local pre-cache warning:', url, err);
+        }))
+      );
+      await Promise.allSettled(
+        EXTERNAL_STATIC_ASSETS.map(url => cache.add(url).catch(err => {
+          console.warn('[SW] External pre-cache warning:', url, err);
+        }))
+      );
     }).then(() => self.skipWaiting())
   );
 });
@@ -70,7 +79,22 @@ async function putImageInCache(req, res) {
   } catch {}
 }
 
-// Fetch: offline-first for app shell, capped Cache-First for image proxy, bypass for dynamic APIs
+function normalizeShellCacheKey(req) {
+  try {
+    const u = new URL(req.url);
+    if (u.origin === self.location.origin && u.searchParams.has('v')) {
+      u.search = '';
+      return new Request(u.toString(), { method: 'GET' });
+    }
+  } catch {}
+  return req;
+}
+
+function offlineResponse(msg = 'Offline') {
+  return new Response(msg, { status: 503, statusText: 'Service Unavailable', headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+}
+
+// Fetch: network-first for HTML & versioned assets, capped Cache-First for image proxy, bypass for dynamic APIs
 self.addEventListener('fetch', event => {
   const req = event.request;
   const url = new URL(req.url);
@@ -90,7 +114,7 @@ self.addEventListener('fetch', event => {
               putImageInCache(req, networkResponse.clone());
             }
             return networkResponse;
-          });
+          }).catch(() => offlineResponse('Image unavailable offline'));
         })
       )
     );
@@ -98,9 +122,10 @@ self.addEventListener('fetch', event => {
   }
 
   // Completely bypass Service Worker interception for Supabase, Vision AI, Jina Reader, LRCLIB, and CORS proxies
+  // Note: allow fonts.googleapis.com to be cached for offline Thai font rendering
   if (
     url.hostname.includes('supabase.co') ||
-    url.hostname.includes('googleapis.com') ||
+    (url.hostname.includes('googleapis.com') && url.hostname !== 'fonts.googleapis.com') ||
     url.hostname.includes('openai.com') ||
     url.hostname.includes('jina.ai') ||
     url.hostname.includes('lrclib.net') ||
@@ -113,17 +138,36 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Navigation requests (HTML pages): Stale-While-Revalidate with index.html fallback
+  // Navigation requests (HTML pages): Network-First so new deployments apply immediately, fallback to cached index.html
   if (req.mode === 'navigate') {
     event.respondWith(
-      caches.match('./index.html').then(cached => {
-        const fetchPromise = fetch(req).then(networkResponse => {
-          if (networkResponse && networkResponse.ok) {
-            caches.open(CACHE_NAME).then(cache => cache.put('./index.html', networkResponse.clone()));
-          }
-          return networkResponse;
-        }).catch(() => cached);
-        return cached || fetchPromise;
+      fetch(req).then(networkResponse => {
+        if (networkResponse && networkResponse.ok) {
+          caches.open(CACHE_NAME).then(cache => cache.put('./index.html', networkResponse.clone()));
+        }
+        return networkResponse;
+      }).catch(async () => {
+        const cached = await caches.match('./index.html');
+        return cached || offlineResponse('App offline');
+      })
+    );
+    return;
+  }
+
+  const cacheKey = normalizeShellCacheKey(req);
+
+  // Versioned local assets (?v=...): Network-First so deployments update immediately, update normalized cache key
+  if (url.origin === self.location.origin && url.searchParams && url.searchParams.has('v')) {
+    event.respondWith(
+      fetch(req).then(networkResponse => {
+        if (networkResponse && networkResponse.ok) {
+          const respClone = networkResponse.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(cacheKey, respClone));
+        }
+        return networkResponse;
+      }).catch(async () => {
+        const cached = (await caches.match(cacheKey)) || (await caches.match(req, { ignoreSearch: true }));
+        return cached || offlineResponse('Asset unavailable offline');
       })
     );
     return;
@@ -131,22 +175,14 @@ self.addEventListener('fetch', event => {
 
   // Static assets (CSS, JS, images, icons, fonts, CDN): Cache-First with Stale-While-Revalidate
   event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(cached => {
+    caches.match(cacheKey).then(exactCached => exactCached || caches.match(req, { ignoreSearch: true })).then(cached => {
       const fetchPromise = fetch(req).then(networkResponse => {
         if (networkResponse && (networkResponse.ok || networkResponse.type === 'opaque')) {
           const respClone = networkResponse.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(req, respClone));
+          caches.open(CACHE_NAME).then(cache => cache.put(cacheKey, respClone));
         }
         return networkResponse;
-      }).catch(err => {
-        if (cached) return cached;
-        throw err;
-      });
-
-      // If request has ?v= cache-busting query, prefer network so deployments update instantly
-      if (url.searchParams && url.searchParams.has('v')) {
-        return fetchPromise.catch(() => cached);
-      }
+      }).catch(() => cached || offlineResponse('Offline'));
 
       return cached || fetchPromise;
     })
