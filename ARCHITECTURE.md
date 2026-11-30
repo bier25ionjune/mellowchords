@@ -235,63 +235,56 @@ mellowchords/
 ### 6.6 ห้องซิงก์คอร์ดเรียลไทม์ (`features/live-room/`)
 - **Namespace:** `window.MellowLiveRoomService`, `window.MellowLiveRoomUI`
 - **Database Schema:**
-  - `public.live_rooms` (`room_code`, `name`, `host_id`, `band_group_id`, `setlist_id`, `setlist_snapshot` jsonb, `current_song_index`, `current_song_id`, `current_key_shift` (-12..12), `is_active`)
+  - `public.live_rooms` (`room_code`, `name`, `host_id`, `band_group_id`, `setlist_id`, `setlist_snapshot` jsonb, `current_song_index`, `current_song_id`, `current_key_shift` (-11..11), `is_active`)
   - `public.live_room_members` (`room_id`, `user_id`, `role`: `host | member`, `status`: `invited | joined`)
   - เปิดใช้งาน `supabase_realtime` Publication บน `live_rooms`, `live_room_members`, และ `friendships`
-- **Realtime Event Flow (3 ชั้นบน Channel `live-room:<room_id>`):**
-  1. **Presence:** แสดงรายชื่อสมาชิกที่ออนไลน์ในห้องแบบเรียลไทม์ (`#lrOnlineBar`)
-  2. **Broadcast (`room_state_sync`, `room_closed`):** ซิงก์การเปลี่ยนเพลง (ปุ่ม UI / จิ้ม Setlist / MIDI Footswitch), การเปลี่ยนคีย์ (`−` / `+` / `รีเซ็ต`), และ **โหมดแสดงผลของห้อง (`display_mode`: `'image'` | `'text'`)** จาก Host ไปยังหน้าจอสมาชิกทุกคนทันที (< 100ms)
-  3. **Postgres Changes (`UPDATE` on `live_rooms`):** เก็บสถานะล่าสุดในฐานข้อมูลเป็น Authoritative Fallback สำหรับผู้ที่เพิ่งเข้าห้องหรือเน็ตหลุดแล้วต่อใหม่
+- **Self-Healing Realtime Sync & Auto-Reconnect (`v2.8.0` — 4 ชั้นบน Channel `live-room:<room_id>`):**
+  1. **Presence & Host Welcome Re-Broadcast:** แสดงรายชื่อสมาชิกออนไลน์ในห้องแบบเรียลไทม์ (`#lrOnlineBar`) พร้อมป้ายสถานะการเชื่อมต่อสด (`🟢 ซิงก์เรียลไทม์ปกติ` / `🟡 กำลังต่อสัญญาณซิงก์อัตโนมัติ…` / `🔴 ออฟไลน์ — รอสัญญาณเน็ต`) และเมื่อเพื่อนในวงเข้าห้องหรือต่อเน็ตกลับมา Host จะยิง `room_state_sync` (`host_welcome` / `host_reply`) ส่งเพลง คีย์ และ `display_mode` ล่าสุดให้ทันที
+  2. **Ultra-Low-Latency Broadcast (`room_state_sync`, `setlist_sync`, `member_request_sync`, `room_closed`):** ซิงก์การเปลี่ยนเพลง (ปุ่ม UI / จิ้ม Setlist / MIDI Footswitch), การเปลี่ยนคีย์ (`−` / `+` / `รีเซ็ต`), และ **โหมดแสดงผลของห้อง (`display_mode`: `'image'` | `'text'`)** จาก Host ไปยังหน้าจอสมาชิกทุกคนทันที (< 100ms)
+  3. **Postgres Changes (`UPDATE` on `live_rooms`) + `_room_display_mode` JSONB Persistence:** เก็บสถานะเพลง, คีย์ (`clampDbShift` ช่วง `-11..11` ตรงกับ CHECK constraint), และ `_room_display_mode` ลงฐานข้อมูลจริง รองรับการเข้าห้องด้วยรหัส 6 หลักผ่าน `.eq('room_code', upper)` แยกจาก UUID `.eq('id', key)` โดยไม่เกิดข้อผิดพลาด `22P02`
+  4. **Auto-Reconnect + 4.5s Watchdog Heartbeat + WakeLock:**
+     - ดักจับ `CHANNEL_ERROR`, `TIMED_OUT`, `CLOSED`, `window.online`, และ `document.visibilitychange` เพื่อต่อท่อ WebSocket ใหม่อัตโนมัติแบบ Exponential Backoff ทั้งฝั่ง Host และสมาชิก
+     - **Watchdog Polling ทุก 4.5 วินาที (`performCatchupSync('heartbeat')`):** สมาชิกแอบตรวจสอบสถานะล่าสุดจาก `live_rooms` อัตโนมัติ (ข้ามการ Re-render DOM หากเพลงและคีย์ไม่เปลี่ยน) ทำให้ต่อให้สัญญาณเน็ตหน้าเวทีดรอปเฟรม WebSocket คอร์ดก็จะวิ่งตามทันเองโดยไม่ต้องกดออกแล้วเข้าห้องใหม่
+     - **1-Tap Manual Sync & Push:** มีปุ่ม **`⚡ ซิงก์ทันที`** (`#lrForceSyncBtn`) สำหรับสมาชิก และปุ่ม **`📡 ส่งซิงก์ซ้ำให้ทั้งวง`** (`#lrHostPushSyncBtn`) สำหรับ Host พร้อมเปิดใช้งาน **Screen WakeLock (`requestWakeLock()`)** ตลอดเวลาที่อยู่ในหน้า `live-room` ป้องกันหน้าจอ iPad ดับกลางเพลง
   - **Host Display Mode Control (`image` vs `text`):**
     - เจ้าของห้องสามารถเลือกได้ตั้งแต่ตอนสร้างห้องและสลับได้แบบเรียลไทม์ระหว่างเล่นสดว่าจะให้ห้องแสดง **🖼️ รูปภาพทั้งหมด (`image`)** หรือ **📝 รูปแบบ Text (`text`)** โดยไม่บังคับเรียก AI/OCR ระหว่างเล่นสด
-    - `sanitizeSongSnapshot` แปลงคีย์ภาพ `ct-img-<songId>` เป็น URL จริง (`https://chordtabs.in.th/img/nm/<id>.png`) อัตโนมัติ พร้อม `wsrv.nl` fallback และรองรับสูงสุด 12 หน้า/เพลง
-    - สมาชิกที่เปิดโหมด **"ดูอิสระเฉพาะเครื่องนี้" (`localOverride`)** สามารถสลับดูภาพ/Text หรือทดคีย์เฉพาะเครื่องตัวเองได้โดยไม่กระทบทั้งวง
+    - `sanitizeSongSnapshot` คงค่า `src` และแปลงคีย์ภาพ `ct-img-<songId>` เป็น URL จริง (`https://chordtabs.in.th/img/nm/<id>.png`) อัตโนมัติ พร้อม `wsrv.nl` fallback และรองรับสูงสุด 12 หน้า/เพลง
+    - สมาชิกที่เปิดโหมด **"ดูอิสระเฉพาะเครื่องนี้" (`localOverride`)** สามารถสลับดูภาพ/Text หรือทดคีย์เฉพาะเครื่องตัวเองได้โดยไม่กระทบทั้งวง และเมื่อกดกลับไปซิงก์ตาม Host ระบบจะคืนโหมดและดึงคอร์ดล่าสุดทันที
   - **Pre-flight & Live Auto-Recovery Image Pipeline (`prepareSetlistImagesForLiveRoom`, `verifySongImagesReady`, `autoRecoverSongImage`):**
     - ก่อนสร้างห้อง Live ระบบจะรีเช็คความสมบูรณ์ของภาพทุกเพลงจริง (ตรวจ `Blob` ใน `IndexedDB`/`Supabase Storage` และทดสอบโหลดภาพจริงผ่าน `verifyImageUrlLoads`)
     - **ระหว่างเล่นสดในห้อง Live:** หากเพลงใดยังไม่มีรูปภาพหรือโหลดภาพไม่ขึ้น ระบบจะวนสลับ Image Proxy อัตโนมัติ (`wsrv.nl` → `images.weserv.nl` → cache-busted retry) และหากยังไม่ขึ้นจะเรียก `autoRecoverSongImage()` ดาวน์โหลด/ค้นหาภาพจริงจาก `chordtabs.in.th` (`forceWeb: true` + Jina Legacy Resolver) ซ้ำอัตโนมัติสูงสุด 5 รอบพร้อม Backoff จนกว่าภาพจะขึ้น แล้วบันทึกเข้าคลังและซิงก์ให้ทั้งห้องทันที
   - **Full-Screen Stage, Image Lightbox & Translucent Floating Setlist (`.lr-floating-setlist`):**
     - เมื่อกด `🖥️ ขยายเต็มจอ` (`stageWide`) หรือแตะที่รูปคอร์ดเพื่อเปิดเต็มจอ (`openLightbox` / `#lightbox`) จะแสดงลิสต์คิวเพลงแบบโปร่งแสง (`opacity: 0.30` ไม่ใช้ `backdrop-filter: blur` เพื่อไม่ให้บัง/เบลอตัวหนังสือด้านหลัง และชัดขึ้นเป็น `0.96` เมื่อชี้/แตะ พร้อมปุ่มย่อ/ซ่อน) ที่มุมขวาล่าง
-    - **ซิงก์เต็มจอของเพื่อนในวงแบบเรียลไทม์:** เมื่อ Host เปลี่ยนเพลง (`onStateSync` / `onSetlistSync`) หน้าจอเต็มจอ (`#lbImg` และไฮไลต์คิวเพลงใน `#lbFloatingSetlist`) ของเพื่อนในวงทุกคนที่เปิดโหมดเต็มจออยู่จะเปลี่ยนภาพและคิวตามทันที (รวมถึงมีระบบวน Proxy fallback `wsrv.nl` → `weserv.nl` บน `#lbImg` และดึงภาพ `.gif/.jpeg` รุ่นเก่าผ่าน Jina + HTML Proxy fallback) และหากเพื่อนในวงกดเลือกเพลงจากคิวลอยในหน้าเต็มจอ ระบบจะเปิดโหมดดูอิสระเฉพาะหน้าจอให้อัตโนมัติทันที
-  - **Quick Search Next Song, Bulk Setlist & Convenient Reordering (`openLiveRoomSongPicker`, `live-room.ui.js`, `renderPlView`):**
+    - **ซิงก์เต็มจอของเพื่อนในวงแบบเรียลไทม์:** เมื่อ Host เปลี่ยนเพลง (`onStateSync` / `onSetlistSync`) หน้าจอเต็มจอ (`#lbImg` และไฮไลต์คิวเพลงใน `#lbFloatingSetlist`) ของเพื่อนในวงทุกคนที่เปิดโหมดเต็มจออยู่จะเปลี่ยนภาพและคิวตามทันที และปิด Lightbox อัตโนมัติเมื่อออกจากห้องหรือปิดห้อง
+  - **Quick Search Next Song, Bulk Setlist, Scroll Preservation & Convenient Reordering (`openLiveRoomSongPicker`, `live-room.ui.js`, `renderPlView`):**
     - ปุ่ม `🔍 ค้นหาเพลงต่อไป` / `➕ เพิ่มเพลง` ในห้อง Live รองรับการเลือกเพิ่มเพลงทีละหลายรายการ (`➕ เพิ่มที่เลือก (N) เข้าห้อง`) และค้นออนไลน์จาก `chordtabs.in.th` แล้วซิงก์เข้า Setlist ห้องทันที
-    - Host สามารถกด `☑️ ลบ` เพื่อลบหลายเพลงพร้อมกัน และกด `↕️ จัดลำดับ` เพื่อ **ลากวาง (`⠿` Pointer Drag & Drop)**, กด **`⏫` ขึ้นบนสุด**, หรือ `↑` / `↓` โดยระบบจะปรับ `current_song_index` ตามเพลงที่กำลังเล่นอยู่และซิงก์ทั้งวงอัตโนมัติ
-    - ในหน้า Setlist (`#plView`) รองรับทั้ง **ลากวาง (`⠿` Pointer Drag & Drop)** บนคอม/iPad และ **แตะป้ายเลขลำดับ (`#N`) เพื่อย้ายข้ามคิวทันที** (`openQuickMoveModal`)
-    - **ซิงก์เพลย์ลิสต์ที่แก้ไขเข้าห้อง Live อัตโนมัติ (`getResolvedSetlistsForLiveRoom` & `syncLinkedSetlist`):** แปลงข้อมูลทุกรายการผ่าน `normalizePlItem` จาก `p.songIds` อย่างครบถ้วน (รวมถึงคีย์/สคริปต์/ลำดับใหม่) และเมื่อแก้ไขเพลย์ลิสต์ผ่าน `mutPl()` หรือกลับเข้าห้อง Live ระบบจะอัปเดต `setlist_snapshot` ของห้องที่ผูกไว้ให้อัตโนมัติทันที (พร้อมปุ่ม `🔄 ซิงก์เซ็ต` สำหรับกดดึงด้วยตนเอง)
-  - รองรับการสร้างห้องเลือก Setlist, เชิญเพื่อนรายคน หรือ **ดึงสมาชิกทั้งกรุ๊ปวงในคลิกเดียว** พร้อม `BroadcastChannel` Fallback สำหรับการซิงก์ข้ามแท็บในโหมด Local/Offline
+    - Host สามารถกด `☑️ ลบ` เพื่อลบหลายเพลงพร้อมกัน และกด `↕️ จัดลำดับ` เพื่อ **ลากวาง (`⠿` Pointer Drag & Drop)**, กด **`⏫` ขึ้นบนสุด**, หรือ `↑` / `↓` โดยระบบจะติดตามเพลงที่กำลังเล่นอยู่ด้วย `id` และอัปเดต `current_song_index` ซิงก์ทั้งวงอัตโนมัติ พร้อมจดจำ `scrollTop` ของช่องลิสต์เพลงไม่ให้เด้งกลับไปรายการที่ 1
+    - **ซิงก์เพลย์ลิสต์ที่แก้ไขเข้าห้อง Live อัตโนมัติ (`getResolvedSetlistsForLiveRoom` & `syncLinkedSetlist`):** แปลงข้อมูลทุกรายการผ่าน `normalizePlItem` จาก `p.songIds` อย่างครบถ้วนและเมื่อแก้ไขเพลย์ลิสต์ผ่าน `mutPl()` ระบบจะอัปเดต `setlist_snapshot` ของห้องที่ผูกไว้ให้อัตโนมัติทันที
 
 ### 6.7 ระบบ Precision ChordPro Parser & Dynamic Few-Shot Learning (`components/chord-parser/`, `supabase/functions/parse-chord-image/`)
 - **Namespace:** `window.MellowChordParser`, `window.MellowChordTextViewer`, `window.MellowChordVerifyModal`
-- **โมเดล AI หลัก & ความเสถียรระดับ Production (`v2.7.0`):**
+- **โมเดล AI หลัก & ความเสถียรระดับ Production (`v2.7.0+`):**
   - ใช้ **Google Gemini 2.5 Flash** (รองรับ Fallback ไป `gemini-2.0-flash`, `gemini-1.5-flash` และ `OpenAI gpt-4o-mini`)
-  - **Timeout, Retry & Image Optimization:** บีบอัด/ย่อภาพขนาดใหญ่ (>750KB / >1800px) ฝั่ง Client ก่อนแปลง Base64, ใช้ `AbortController` Timeout Guard (15s โหลดภาพ, 45–50s Vision API/Edge Function), Retry อัตโนมัติเมื่อเจอ `429 / 503 / 5xx`, และ **In-flight Request Deduplication (`inflightParses`)** ป้องกันการยิง API ซ้ำซ้อนเมื่อค้นหาและเปิดเพลงพร้อมกัน
+  - **Timeout, Retry & Image Optimization:** บีบอัด/ย่อภาพขนาดใหญ่ (>750KB / >1800px) ฝั่ง Client ก่อนแปลง Base64, ใช้ `AbortController` Timeout Guard (15s โหลดภาพ, 45–50s Vision API/Edge Function), Retry อัตโนมัติเมื่อเจอ `429 / 503 / 5xx`, และ **In-flight Request Deduplication (`inflightParses`)** ป้องกันการยิง API ซ้ำซ้อน
   - สถาปัตยกรรมรองรับ Fallback หลายระดับ: `Gemini/OpenAI Direct API → Supabase Edge Function (Gemini → OpenAI) → Offline Spatial OCR + Learned Rules`
   - **Zero-Token Cached Reload:** เมื่อเพลงถูกแกะและบันทึกลง Database หรือ Local Cache แล้ว การเปิดเพลงซ้ำหรือการทดคีย์จะไม่ยิง AI ซ้ำอีกเลย (0 Token 100%)
-- **Database Schema (`20261124030000_precision_chord_parser_memory.sql`):**
+- **Database Schema (`20261124030000_precision_chord_parser_memory.sql` & `20261126000000_chordtabs_global_cache.sql`):**
   - `public.songs`: เพิ่ม `original_key`, `chordpro_content`, `source_domain`, `is_verified`
-  - `public.chord_parser_memory`: เก็บ `source_domain`, `entry_type` (`ocr_correction_rule` / `few_shot_example`), `error_pattern`, `correction_rules` jsonb, `verified_chordpro`, `quality_score` พร้อม Trigger `prune_chord_parser_memory()` จำกัดเก็บตัวอย่างคุณภาพสูงสุด 10 รายการต่อโดเมน
-  - บังคับ RLS Restrictive Policy `public.is_approved()`
-- **ตัวแสดงผลลอยเหนือพยางค์ (ChordTextViewer):**
-  - จัดวางคอร์ดลอยเหนือพยางค์ภาษาไทยด้วยโครงสร้าง CSS Inline-Flex (`.ctv-pair`, `.ctv-chord-pill`, `.ctv-lyric`, `display: inline-flex; flex-direction: column`) ไม่ใช้การนับ Spacebar ป้องกันปัญหาสระลอย/เยื้อง 100%
-  - รองรับการปรับคีย์ **±12 ครึ่งเสียง (1 อ็อกเทฟเต็ม)** แบบเรียลไทม์ รองรับคอร์ดปกติ, Slash Chord (`G/B`), คอร์ดซับซ้อน (`F#m7b5`, `Asus4`), และตัวเลือกแสดงเครื่องหมาย `#`, `b`, หรือ `Auto`
-- **หน้าจอตรวจสอบเทียบภาพและสอนระบบ (Side-by-Side Calibration UI):**
-  - ฝั่งซ้ายแสดงภาพคอร์ดแท็บต้นฉบับ ฝั่งขวาแสดงกล่องแก้ไข ChordPro และพรีวิว ChordTextViewer ด้านล่าง
-  - ปุ่ม **`🔄 ลองแกะใหม่ (Re-parse)`**: ยิง AI แกะรูปใหม่พร้อมนำความจำล่าสุดมาประกอบ Prompt
-  - ปุ่ม **`🎓 บันทึกและสอนระบบ`**: ตรวจจับความต่าง (Diff) สกัดคู่คำที่มักแกะผิดและท่อนเพลงที่ถูกต้องลง `chord_parser_memory`
-- **ระบบทำความสะอาดคอร์ดและกำจัดสิ่งแปลกปลอม OCR (Intelligent OCR Chord Sanitizer & Purifier):**
-  - **Auto-Sanitize & Normalization (`cleanOcrArtifacts`):** ตรวจจับและแปลงคำที่ระบบ OCR ดั้งเดิมอ่านเพี้ยนกลับเป็นคอร์ดมาตรฐานอัตโนมัติ (เช่น `_Am` → `Am`, `๑ท` → `Gm`, `Fn` → `F`, `87` → `B7`)
-  - **Non-Chord Garbage Purging:** สำหรับบรรทัดที่เป็นคอร์ดหรือห้องดนตรี ระบบจะตัดคำแปลกปลอมนอกรูปแบบคอร์ดและตัวเลขตกค้างออกทั้งหมด
-  - **1-Click Clean Chords Button:** เพิ่มปุ่ม **`🧹 คลีนคอร์ด`** ทั้งในแถบเครื่องมือของ Dual View (`#cdvCleanChordsBtn`) และ Verify Modal (`#cvmTopCleanBtn`, `#cvmCleanEditorBtn`)
+  - `public.chord_parser_memory`: เก็บ `source_domain`, `entry_type` (`ocr_correction_rule` / `few_shot_example`), `error_pattern`, `correction_rules` jsonb, `verified_chordpro`, `quality_score` พร้อม Trigger `prune_chord_parser_memory()`
+  - `public.chordtabs_cache`: แคชกลางเพลงที่เคยดึงจาก `chordtabs.in.th` ร่วมกันทั้งระบบสำหรับการค้นหาแบบ **4-Tier DB-First Search (`loadBook()` → `public.chordtabs_cache` → `public.songs` → `chordtabs.in.th`)** พร้อม Dropdown ประวัติคำค้นหา (`#searchHistoryDropdown`)
+- **ตัวแสดงผลลอยเหนือพยางค์ (ChordTextViewer) & Intelligent OCR Sanitizer:**
+  - จัดวางคอร์ดลอยเหนือพยางค์ภาษาไทยด้วยโครงสร้าง CSS Inline-Flex (`.ctv-pair`, `.ctv-chord-pill`, `.ctv-lyric`) ไม่ใช้การนับ Spacebar พร้อมปรับคีย์ ±12 ครึ่งเสียง
+  - `cleanOcrArtifacts` รักษาป้ายท่อนเพลง (`[Verse 1]`, `[Pre-Chorus]`) และสัญลักษณ์ซ้ำห้อง (`[x2]`, `%`, `-`) โดยไม่กระทบคำร้องภาษาไทย
 
-### 6.8 ระบบคู่มือการใช้งาน แจ้งเตือนเวอร์ชัน และ UX บน iPad (`v2.7.0`)
-- **เวอร์ชันระบบ:** `CURRENT_VERSION = 'v2.7.0'` (อัปเดตล่าสุด: 26 พ.ย. 2026)
+### 6.8 ระบบคู่มือการใช้งาน แจ้งเตือนเวอร์ชัน และ UX บน iPad (`v2.8.0`)
+- **เวอร์ชันระบบ:** `CURRENT_VERSION = 'v2.8.0'` (อัปเดตล่าสุด: 29 พ.ย. 2026)
 - **จุดเชื่อมต่อ UI:**
   - ปุ่ม **`📖 คู่มือ`** บน Top App Bar Header (`#userGuideNavBtn`)
-  - ปุ่ม **`📢 v2.7.0`** บน Top App Bar Header (`#noticeNavBtn`) พร้อม Badge `• ใหม่` เมื่อมีอัปเดตที่ยังไม่ได้อ่าน
+  - ปุ่ม **`📢 v2.8.0`** บน Top App Bar Header (`#noticeNavBtn`) พร้อม Badge `• ใหม่` เมื่อมีอัปเดตที่ยังไม่ได้อ่าน
   - การ์ดคู่มือการใช้งาน (`.userGuideBanner`) และการ์ดแจ้งเตือนเวอร์ชัน (`.noticeBanner`) บนหน้าต่าง Login/Account Modal (`openAcct()`)
 - **การทำงาน:**
-  - **User Guide Modal (`openUserGuideModal`):** รวบรวมคำอธิบายปุ่มและฟังก์ชันสำคัญทั้งหมด 15+ รายการ แบ่งเป็น 3 หมวด (Vision AI, Live Room, คลังเพลง)
-  - **Release Notice Modal (`openNoticeModal`):** แสดงรายละเอียดการอัปเดตเวอร์ชันล่าสุด (`RELEASE_NOTICES`), ตรวจสอบเวอร์ชันผ่าน `checkVersionNotice()`, และเชื่อมกับ `updatefound` ของ Service Worker ใน `registerPWA()` เพื่อแจ้งเตือนใน Notice ทุกครั้งที่มีการอัปเดตแอป (โดยคงการทำงานพื้นหลังของ `sw.js` ไว้เหมือนเดิม)
-  - **iPad Portrait & Landscape Optimization (`app.css`):** แยก Layout ระหว่าง iPad แนวตั้ง (`768px–1099px` portrait → Single-pane เต็มจอ 100%) และ iPad แนวนอน (`>= 1024px` landscape → 2-pane แยก Scroll อิสระ) พร้อม Touch Target `44px+`, `touch-action: manipulation`, และ `env(safe-area-inset-*)`
+  - **User Guide Modal (`openUserGuideModal`) & Release Notice Modal (`openNoticeModal`):** แจ้งเตือนอัปเดตเวอร์ชันใหม่ผ่าน `RELEASE_NOTICES` และ `checkVersionNotice()` ทุกครั้งโดยไม่แตะต้องลอจิกพื้นหลังเดิมของ `sw.js` (ใช้ `?v=2.8.0` Cache-Busting บน Asset แทน)
+  - **iPad Portrait & Landscape Optimization (`app.css`):** แยก Layout ระหว่าง iPad แนวตั้ง (`768px–1099px` portrait) และ iPad แนวนอน (`>= 1024px` landscape) พร้อม Touch Target `44px+`
 
 ---
 
@@ -313,18 +306,15 @@ mellowchords/
      && node --check features/live-room/live-room.service.js \
      && node --check features/live-room/live-room.ui.js
    ```
-2. **รันชุดทดสอบ E2E ทั้งหมด (Playwright — 16 ชุด):**
+2. **รันชุดทดสอบ E2E ทั้งหมด (Playwright — 17 ชุด):**
    ```bash
    node tests/e2e.mjs
    ```
    ครอบคลุมการทดสอบ:
-   - การเรนเดอร์คลังเพลง, เซ็ตลิสต์, การทดคีย์, Lightbox, Editor/OCR, การนำปุ่มเพิ่มเพลงออก, และความเร็วโหลดภาพคอร์ด `< 5000ms` (Tests 1–8)
-   - ระบบอนุมัติผู้สมัครและ Graceful Degradation กรณียังไม่รัน Migration (Tests 9a–9d)
-   - ระบบ RBAC: การซ่อนเมนูจาก Guest/User, Redirect URL `#/admin`, บล็อกบัญชีที่ `is_active = false`, และการจัดการผู้ใช้โดย Admin (Tests 10a–10c)
-   - Save Chord Mode Pop-up: เลือกเก็บเป็นภาพหรือ OCR Text พร้อมแก้ไขข้อความหลังสแกนและบันทึกลงคลัง (Test 11)
-   - ระบบเพื่อนและกรุ๊ปวงดนตรี: ค้นหาผู้ใช้, ส่ง/ตอบรับคำขอ, สร้างกรุ๊ปวง, และเพิ่มสมาชิกเข้าวง (Test 12)
-   - Real-time Live Room 2 แท็บ: ดึงทั้งกรุ๊ปวงเข้าคำเชิญใน 1 คลิก, Presence สมาชิกออนไลน์, ซิงก์เปลี่ยนเพลงและคีย์แบบเรียลไทม์, และ MIDI Footswitch (Test 13)
-   - iPad Portrait & Landscape Fullscreen Stage Mode (Test 14)
-   - Precision ChordPro Parser, `ChordTextViewer` (`+/- 12` semitones, Slash/Complex chords, `#`/`b`, CSS Flex over Thai syllables), Side-by-Side `Verify & Teach` Learning Memory (`chord_parser_memory`), Dynamic Few-Shot `Re-parse`, และ `ChordTextViewer` ใน Live Room (Test 15)
-   - User Guide & Version Release Notice Modals (`#userGuideNavBtn`, `#noticeNavBtn`, และแบนเนอร์บนหน้าต่าง Login/Account) (Test 16)
+   - การเรนเดอร์คลังเพลง, เซ็ตลิสต์, การทดคีย์, Lightbox, Editor/OCR, และความเร็วโหลดภาพคอร์ด `< 5000ms` (Tests 1–8)
+   - ระบบอนุมัติผู้สมัคร, Graceful Degradation, และ RBAC (Tests 9–10)
+   - Save Chord Mode Pop-up, ระบบเพื่อน/กรุ๊ปวงดนตรี, Real-time Live Room 2 แท็บ + MIDI Footswitch, และ iPad Fullscreen Stage Mode (Tests 11–14)
+   - Precision ChordPro Parser, `ChordTextViewer`, Side-by-Side `Verify & Teach` Learning Memory, และ User Guide / Version Release Notice `v2.8.0` (Tests 15–16)
+   - **Self-Healing Live Room Sync (`v2.8.0`):** ตรวจสอบการเข้าห้อง Cloud ด้วยรหัส 6 หลัก (`.eq('room_code')`) แยกจาก UUID, การกู้คืนซิงก์เมื่อสัญญาณขาดด้วย `#lrForceSyncBtn`, และการค้นหาออนไลน์ใน Setlist Picker (Test 17)
+
 

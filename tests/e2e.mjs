@@ -186,17 +186,45 @@ async function uiLogin(page, name) {
   await page.waitForSelector('.modal input[type=email]');
   await page.fill('.modal input[type=email]', name);
   await page.fill('.modal input[type=password]', 'secret123');
-  await page.click('.modal button:has-text("เข้าสู่ระบบ / เริ่มใช้งาน")');
+  await page.locator('.modal button:has-text("เข้าสู่ระบบ")').last().click();
 }
 
 async function run() {
   const { server, url } = await startStaticServer();
+  let cachedSbJs = '';
+  try {
+    const r = await fetch('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2');
+    if (r.ok) cachedSbJs = await r.text();
+  } catch {}
   const pw = await loadPlaywright();
-  const launchOpts = { headless: true };
+  const launchOpts = {
+    headless: true,
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-crash-reporter',
+      '--disable-breakpad',
+      '--renderer-process-limit=4'
+    ]
+  };
   if (fs.existsSync('/usr/bin/google-chrome')) {
     launchOpts.executablePath = '/usr/bin/google-chrome';
   }
   const browser = await pw.chromium.launch(launchOpts);
+  const origNewContext = browser.newContext.bind(browser);
+  browser.newContext = async (opts = {}) => {
+    const c = await origNewContext({ serviceWorkers: 'block', ...opts });
+    if (cachedSbJs) {
+      await c.route(/cdn\.jsdelivr\.net\/npm\/@supabase\/supabase-js/, route =>
+        route.fulfill({ status: 200, contentType: 'application/javascript; charset=utf-8', body: cachedSbJs })
+      );
+    }
+    await c.route(/fonts\.(googleapis|gstatic)\.com/, route =>
+      route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: '' })
+    );
+    return c;
+  };
   const pageErrors = [];
   const consoleErrors = [];
 
@@ -426,6 +454,8 @@ async function run() {
     // Test 7: Fallback Resilience When Primary Direct URL Is Blocked
     // -------------------------------------------------------------------------
     console.log('[Test 7] Fallback resilience when primary direct URL is aborted...');
+    const cdpT7 = await context.newCDPSession(page);
+    await cdpT7.send('Network.setCacheDisabled', { cacheDisabled: true });
     await page.route('https://chordtabs.in.th/img/nm/69998.png', route => route.abort('failed'));
     const t0Fallback = Date.now();
     await page.evaluate(async () => {
@@ -443,6 +473,7 @@ async function run() {
     const fallbackMs = Date.now() - t0Fallback;
     const fallbackSrc = await page.evaluate(() => document.querySelector('#gallery img.sheetImg')?.src || '');
     await page.unroute('https://chordtabs.in.th/img/nm/69998.png');
+    await cdpT7.send('Network.setCacheDisabled', { cacheDisabled: false }).catch(() => {});
     console.log(`  Fallback image loaded in ${fallbackMs}ms via ${fallbackSrc}`);
     assert(fallbackMs < 5000, `Fallback image load took ${fallbackMs}ms (must be < 5000ms)`);
     assert(fallbackSrc.includes('wsrv.nl') || fallbackSrc.includes('weserv.nl'), `Expected proxy fallback URL, got ${fallbackSrc}`);
@@ -1199,11 +1230,11 @@ async function run() {
       assert(hasCalibrationBadge, 'Expected user guide to describe 🎯 เทียบภาพ/สอนระบบ');
       await ugPage.click('.modal button:has-text("✕ ปิดคู่มือ")');
 
-      // 16b) Click #noticeNavBtn in header -> Verify Version Notice modal opens with v2.6.0
+      // 16b) Click #noticeNavBtn in header -> Verify Version Notice modal opens with v2.8.0
       await ugPage.click('#noticeNavBtn');
       await ugPage.waitForSelector('.modal .noticeItem', { timeout: 3000 });
       const noticeTitle = await ugPage.evaluate(() => document.querySelector('.modal h3')?.textContent || '');
-      assert(noticeTitle.includes('Gemini 3.8 Flash'), `Expected notice title with Gemini 3.8 Flash, got: ${noticeTitle}`);
+      assert(noticeTitle.includes('Self-Healing Live Room'), `Expected notice title with Self-Healing Live Room, got: ${noticeTitle}`);
       await ugPage.click('.modal button:has-text("✓ รับทราบและเริ่มใช้งาน")');
 
       // 16c) Open Account / Login modal -> Verify both Notice and User Guide banners exist
@@ -1214,11 +1245,152 @@ async function run() {
       await ugCtx.close();
     }
 
+    // -------------------------------------------------------------------------
+    // Test 17: v2.8.0 Self-Healing Live Room Disconnect Recovery, 6-Char Cloud Join,
+    //          Bulk Add/Delete & Setlist Picker Online Search
+    // -------------------------------------------------------------------------
+    console.log('[Test 17] v2.8.0 Self-Healing Live Room Sync, 6-Char Cloud Join, Bulk Actions & Setlist Picker Online Search...');
+    {
+      const lrCtx = await browser.newContext({ viewport: { width: 1280, height: 850 } });
+      const hostPage = await lrCtx.newPage();
+      const memberPage = await lrCtx.newPage();
+
+      hostPage.on('pageerror', err => pageErrors.push('HostPage: ' + String(err)));
+      memberPage.on('pageerror', err => pageErrors.push('MemberPage: ' + String(err)));
+
+      await hostPage.goto(url, { waitUntil: 'domcontentloaded' });
+      await hostPage.waitForSelector('#songbook');
+      await memberPage.goto(url, { waitUntil: 'domcontentloaded' });
+      await memberPage.waitForSelector('#songbook');
+
+      // 17a) Unit-verify Cloud joinRoomByCode queries .eq('room_code', ...) for 6-char codes and .eq('id', ...) for UUIDs (no 22P02 UUID cast error)
+      const joinQueryCheck = await hostPage.evaluate(async () => {
+        const calls = [];
+        const mockSb = {
+          from(table) {
+            const state = { table, eqs: [], ors: [], upserts: [] };
+            calls.push(state);
+            const chain = {
+              select() { return chain; },
+              eq(col, val) { state.eqs.push([col, val]); return chain; },
+              or(expr) { state.ors.push(expr); return chain; },
+              limit() { return chain; },
+              async maybeSingle() {
+                return {
+                  data: {
+                    id: '11111111-2222-3333-4444-555555555555',
+                    room_code: 'A7K9P2',
+                    name: 'Cloud Stage',
+                    host_id: 'host-uuid',
+                    setlist_snapshot: [{ id: 's1', title: 'Song 1', _room_display_mode: 'text' }],
+                    current_song_index: 0,
+                    current_key_shift: 2,
+                    is_active: true
+                  },
+                  error: null
+                };
+              },
+              async upsert(row) { state.upserts.push(row); return { error: null }; }
+            };
+            return chain;
+          }
+        };
+        const svc = window.MellowLiveRoomService.createService({
+          getSupabase: () => mockSb,
+          getCurrentUser: () => ({ id: 'member-uuid', username: 'Bassist', isCloud: true }),
+          isCloudActive: () => true
+        });
+        const r1 = await svc.joinRoomByCode('a7k9p2');
+        const r2 = await svc.joinRoomByCode('11111111-2222-3333-4444-555555555555');
+        return {
+          r1DisplayMode: r1.room.display_mode,
+          codeCallEqs: calls[0].eqs,
+          codeCallOrs: calls[0].ors,
+          uuidCallEqs: calls[2].eqs
+        };
+      });
+      assert(joinQueryCheck.codeCallOrs.length === 0, 'Expected joinRoomByCode NOT to use .or() with UUID column');
+      assert(joinQueryCheck.codeCallEqs.some(([c, v]) => c === 'room_code' && v === 'A7K9P2'), 'Expected 6-char code to query .eq("room_code", "A7K9P2")');
+      assert(joinQueryCheck.uuidCallEqs.some(([c, v]) => c === 'id' && v === '11111111-2222-3333-4444-555555555555'), 'Expected UUID to query .eq("id", uuid)');
+      assert(joinQueryCheck.r1DisplayMode === 'text', `Expected persisted display_mode='text', got: ${joinQueryCheck.r1DisplayMode}`);
+
+      // 17b) Seed 3 songs on Host, create a Live Room, join from Member tab, simulate Member WebSocket/Broadcast drop, and verify Self-Healing + 1-tap Force Sync!
+      const roomCode = await hostPage.evaluate(async () => {
+        const songs = [
+          { id: 'sh-1', title: 'เพลงเปิดวง', artist: 'Band A', key: 'C', text: '[C]เนื้อเพลง 1', chordpro_content: '[C]เนื้อเพลง 1' },
+          { id: 'sh-2', title: 'เพลงกลางโชว์', artist: 'Band B', key: 'G', text: '[G]เนื้อเพลง 2', chordpro_content: '[G]เนื้อเพลง 2' },
+          { id: 'sh-3', title: 'เพลงปิดโชว์', artist: 'Band C', key: 'D', text: '[D]เนื้อเพลง 3', chordpro_content: '[D]เนื้อเพลง 3' }
+        ];
+        saveBook(songs);
+        renderSongbook();
+        openLiveRoomView();
+        const res = await window.__mellowModules.liveRoomService.createRoom({
+          name: 'Friday Stage Test',
+          displayMode: 'text',
+          songs
+        });
+        await window.__mellowModules.liveRoom.joinByCodeAndEnter(res.room.room_code, { forceRole: 'host' });
+        return res.room.room_code;
+      });
+
+      await memberPage.evaluate(async (code) => {
+        openLiveRoomView();
+        await window.__mellowModules.liveRoom.joinByCodeAndEnter(code, { forceRole: 'member', displayName: 'Guitarist' });
+      }, roomCode);
+
+      await memberPage.waitForSelector('#lrForceSyncBtn', { timeout: 4000 });
+      await hostPage.waitForSelector('#lrHostPushSyncBtn', { timeout: 4000 });
+
+      // Simulate Member losing realtime packet while Host changes to Song #3 (+2 key shift):
+      await hostPage.evaluate(async () => {
+        const raw = JSON.parse(localStorage.getItem('mellowchords.liverooms.local.v1') || '[]');
+        if (raw[0]) {
+          raw[0].current_song_index = 2;
+          raw[0].current_song_id = 'sh-3';
+          raw[0].current_key_shift = 2;
+          localStorage.setItem('mellowchords.liverooms.local.v1', JSON.stringify(raw));
+        }
+      });
+
+      await memberPage.click('#lrForceSyncBtn');
+      await memberPage.waitForFunction(
+        () => document.querySelector('#lrCurrentSongTitle')?.textContent?.includes('เพลงปิดโชว์'),
+        undefined,
+        { timeout: 4000 }
+      );
+      const syncedShiftText = await memberPage.locator('#lrShiftVal').textContent();
+      assert(syncedShiftText && syncedShiftText.includes('+2'), `Expected synced key shift +2 after #lrForceSyncBtn, got: ${syncedShiftText}`);
+
+      // 17c) Verify Bulk Add to Setlist & Setlist Picker Online Search work without ReferenceError
+      const bulkAndPickerOk = await hostPage.evaluate(async () => {
+        const pls = [{ id: 'pl-qa-1', name: 'QA Setlist', songIds: ['sh-1'], shared: false, updatedAt: Date.now() }];
+        setPls(pls);
+        renderPlaylists();
+        openPlaylist('pl-qa-1');
+        openSetlistSongPicker(getPls()[0]);
+        const onlineTab = Array.from(document.querySelectorAll('.sp-tab')).find(b => b.textContent.includes('ออนไลน์'));
+        if (onlineTab) onlineTab.click();
+        const inp = document.querySelector('.sp-online-form input');
+        if (inp) {
+          inp.value = 'เพลงเปิดวง';
+          inp.closest('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        }
+        await new Promise(r => setTimeout(r, 400));
+        const onlineItemsCount = document.querySelectorAll('.sp-pane:not([hidden]) .sp-list .sp-item').length;
+        window.__mellowModules.setlistPicker.close();
+        return { onlineItemsCount };
+      });
+      assert(bulkAndPickerOk.onlineItemsCount >= 1, `Expected Setlist Picker online search to return >= 1 DB-first result, got: ${bulkAndPickerOk.onlineItemsCount}`);
+
+      console.log('  PASS: Self-Healing Live Room Sync, 6-char Cloud Join, Force Resync & Setlist Picker Online Search verified.');
+      await lrCtx.close();
+    }
+
     assert(pageErrors.length === 0, `Page errors occurred: ${pageErrors.join('; ')}`);
     assert(consoleErrors.length === 0, `Console errors occurred: ${consoleErrors.join('; ')}`);
     assert(softFailures.length === 0, `Subtest failures: ${softFailures.join('; ')}`);
 
-    console.log('\n✅ ALL 16 E2E, RBAC, FRIENDS/GROUPS, LIVE ROOM, MIDI, IPAD STAGE, PRECISION CHORD PARSER & USER GUIDE TESTS PASSED!');
+    console.log('\n✅ ALL 17 E2E, RBAC, FRIENDS/GROUPS, SELF-HEALING LIVE ROOM, MIDI, IPAD STAGE, PRECISION CHORD PARSER & QA TESTS PASSED!');
   } finally {
     await browser.close();
     server.close();

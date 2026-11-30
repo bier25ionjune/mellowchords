@@ -18,8 +18,8 @@
 
   function normShift(n) {
     var x = Math.trunc(Number(n) || 0);
-    if (x > 12) return 12;
-    if (x < -12) return -12;
+    if (x > 11) return 11;
+    if (x < -11) return -11;
     return x;
   }
 
@@ -56,6 +56,7 @@
     var autoRecoveryInFlight = new Map();
     var autoRecoveryAttempts = new Map();
     var lastScrolledSongIdx = -1;
+    var connectionStatus = 'connected'; // 'connected' | 'connecting' | 'reconnecting' | 'offline'
     var onlineMembers = [];
     var myRooms = [];
     var friends = [];
@@ -124,16 +125,41 @@
       localOverride = false;
       localSongIndex = Number(room.current_song_index) || 0;
       localKeyShift = normShift(room.current_key_shift || 0);
+      setlistBulkMode = false;
+      setlistReorderMode = false;
+      setlistSelectedIndices.clear();
+      lastScrolledSongIdx = -1;
+      connectionStatus = 'connecting';
       var savedMode = '';
       try { savedMode = localStorage.getItem('mellowchords.liveroom.mode.' + room.id) || ''; } catch (_) {}
       displayMode = (room.display_mode === 'text' || room.display_mode === 'image')
         ? room.display_mode
         : ((savedMode === 'text' || savedMode === 'image') ? savedMode : 'image');
+      activeRoom.display_mode = displayMode;
       onlineMembers = [];
 
       service.subscribeToRoom(room, {
         role: isHost ? 'host' : 'member',
         displayName: (opts && opts.displayName) || (isHost ? (me.username || 'Host') : (me.username || 'สมาชิก')),
+        getHostCurrentState: function () {
+          if (!activeRoom) return null;
+          var songs = getSnapshotSongs();
+          var idx = activeRoom.current_song_index || 0;
+          return {
+            current_song_index: idx,
+            current_song_id: activeRoom.current_song_id || (songs[idx] && songs[idx].id) || null,
+            current_key_shift: activeRoom.current_key_shift || 0,
+            display_mode: displayMode || activeRoom.display_mode || 'image'
+          };
+        },
+        onConnectionStatus: function (status, why) {
+          var prev = connectionStatus;
+          connectionStatus = status || 'connected';
+          renderOnlineBar();
+          if (status === 'connected' && prev === 'reconnecting' && why === 'reconnected') {
+            onToast('🟢 เชื่อมต่อห้อง Live กลับอัตโนมัติและซิงก์คอร์ดล่าสุดแล้ว');
+          }
+        },
         onPresenceChange: function (members) {
           onlineMembers = members || [];
           renderOnlineBar();
@@ -142,26 +168,39 @@
           if (!activeRoom || !payload) return;
           var songs = getSnapshotSongs();
           var nextIdx = Math.max(0, Math.min(songs.length - 1, Number(payload.current_song_index) || 0));
+          if (payload.current_song_id && songs.length) {
+            var idIdx = songs.findIndex(function (s) { return s && s.id === payload.current_song_id; });
+            if (idIdx >= 0) nextIdx = idIdx;
+          }
           var nextShift = normShift(payload.current_key_shift || 0);
           var nextMode = (payload.display_mode === 'text' || payload.display_mode === 'image') ? payload.display_mode : null;
           var songChanged = nextIdx !== activeRoom.current_song_index;
           var keyChanged = nextShift !== activeRoom.current_key_shift;
-          var modeChanged = nextMode && nextMode !== activeRoom.display_mode;
+          var modeChanged = Boolean(nextMode && nextMode !== activeRoom.display_mode);
+
+          // Skip redundant DOM re-render if heartbeat poll returned identical state
+          if (!songChanged && !keyChanged && !modeChanged && payload.source === 'heartbeat') {
+            return;
+          }
 
           activeRoom.current_song_index = nextIdx;
           activeRoom.current_song_id = payload.current_song_id || (songs[nextIdx] && songs[nextIdx].id) || null;
           activeRoom.current_key_shift = nextShift;
-          if (nextMode) activeRoom.display_mode = nextMode;
+          if (nextMode) {
+            activeRoom.display_mode = nextMode;
+            try { localStorage.setItem('mellowchords.liveroom.mode.' + activeRoom.id, nextMode); } catch (_) {}
+          }
 
           if (!localOverride) {
             localSongIndex = nextIdx;
             localKeyShift = nextShift;
             if (nextMode) displayMode = nextMode;
+            var isSilentCatchup = payload.source === 'heartbeat' || payload.source === 'initial_sync' || payload.source === 'host_welcome' || payload.source === 'host_reply';
             if (songChanged && songs[nextIdx]) {
               onToast('⚡ ซิงก์เพลงจาก Host: ' + songs[nextIdx].title + (payload.source === 'midi' ? ' (🎹 MIDI)' : ''));
-            } else if (modeChanged) {
+            } else if (!isSilentCatchup && modeChanged) {
               onToast('⚡ Host เปลี่ยนโหมดแสดงผลเป็น: ' + (nextMode === 'image' ? '🖼️ รูปภาพทั้งหมด' : '📝 รูปแบบ Text'));
-            } else if (keyChanged) {
+            } else if (!isSilentCatchup && keyChanged) {
               onToast('⚡ ซิงก์คีย์จาก Host: ' + (nextShift >= 0 ? '+' + nextShift : nextShift));
             }
           }
@@ -172,16 +211,22 @@
         },
         onSetlistSync: function (updatedSnapshot) {
           if (!activeRoom || !Array.isArray(updatedSnapshot)) return;
-          var prevLen = getSnapshotSongs().length;
-          activeRoom.setlist_snapshot = updatedSnapshot;
-          if (updatedSnapshot.length > prevLen) {
-            var added = updatedSnapshot[updatedSnapshot.length - 1];
+          var prevSongs = getSnapshotSongs();
+          var mergedSnapshot = mergePreservingLocalMedia(prevSongs, updatedSnapshot);
+          var prevSig = buildSetlistSig(prevSongs);
+          var nextSig = buildSetlistSig(mergedSnapshot);
+          if (prevSig === nextSig) return;
+
+          var prevLen = prevSongs.length;
+          activeRoom.setlist_snapshot = mergedSnapshot;
+          if (mergedSnapshot.length > prevLen && prevLen > 0) {
+            var added = mergedSnapshot[mergedSnapshot.length - 1];
             onToast('⚡ Host เพิ่มเพลงเข้าเซ็ต: ' + (added ? added.title : 'เพลงใหม่'));
           }
           render();
           var dIdx = getDisplayedIndex();
-          if (updatedSnapshot[dIdx]) {
-            syncLightboxToSong(updatedSnapshot[dIdx], dIdx);
+          if (mergedSnapshot[dIdx]) {
+            syncLightboxToSong(mergedSnapshot[dIdx], dIdx);
           }
         },
         onRoomClosed: function () {
@@ -280,7 +325,14 @@
       isHost = false;
       localOverride = false;
       stageWide = false;
+      setlistBulkMode = false;
+      setlistReorderMode = false;
+      setlistSelectedIndices.clear();
+      lastScrolledSongIdx = -1;
       onlineMembers = [];
+      if (onUpdateLightboxImage) {
+        try { onUpdateLightboxImage('', { close: true }); } catch (_) {}
+      }
       await refreshLobbyData();
     }
 
@@ -432,18 +484,162 @@
       });
     }
 
+    function mergePreservingLocalMedia(prevSongs, nextSongs) {
+      if (!Array.isArray(nextSongs)) return [];
+      var prevMap = new Map();
+      (prevSongs || []).forEach(function (p) {
+        if (p && p.id) prevMap.set(p.id, p);
+      });
+      return nextSongs.map(function (s) {
+        if (!s || !s.id) return s;
+        var prev = prevMap.get(s.id);
+        if (!prev) return s;
+        var nextHasImgs = Array.isArray(s.images) && s.images.length > 0;
+        var prevHasImgs = Array.isArray(prev.images) && prev.images.length > 0;
+        if (!nextHasImgs && prevHasImgs) {
+          return Object.assign({}, s, {
+            images: prev.images.slice(),
+            _ctSongId: s._ctSongId || prev._ctSongId || null,
+            src: s.src || prev.src || ''
+          });
+        }
+        return s;
+      });
+    }
+
+    function buildSetlistSig(songs) {
+      return (songs || []).map(function (s) {
+        if (!s) return '';
+        return [
+          s.id || '',
+          s.targetKey || '',
+          s.shift || 0,
+          s.chordpro_content ? s.chordpro_content.length : 0,
+          Array.isArray(s.images) ? s.images.join(',') : ''
+        ].join(':');
+      }).join('|');
+    }
+
+    async function manualForceSync(silent) {
+      if (!activeRoom || !service || typeof service.forceResyncRoom !== 'function') return false;
+      localOverride = false;
+      var latest = await service.forceResyncRoom(activeRoom);
+      if (!activeRoom) return false;
+      if (latest) {
+        if (latest.is_active === false) {
+          onToast('ห้อง Live Room ถูกปิดโดย Host แล้ว');
+          await leaveRoom();
+          return false;
+        }
+        if (Array.isArray(latest.setlist_snapshot) && latest.setlist_snapshot.length) {
+          activeRoom.setlist_snapshot = mergePreservingLocalMedia(getSnapshotSongs(), latest.setlist_snapshot);
+        }
+        var songs = getSnapshotSongs();
+        var nextIdx = Math.max(0, Math.min(songs.length - 1, Number(latest.current_song_index) || 0));
+        if (latest.current_song_id && songs.length) {
+          var idIdx = songs.findIndex(function (s) { return s && s.id === latest.current_song_id; });
+          if (idIdx >= 0) nextIdx = idIdx;
+        }
+        var nextShift = normShift(latest.current_key_shift || 0);
+        if (latest.display_mode === 'text' || latest.display_mode === 'image') {
+          activeRoom.display_mode = latest.display_mode;
+          displayMode = latest.display_mode;
+        }
+        activeRoom.current_song_index = nextIdx;
+        activeRoom.current_song_id = latest.current_song_id || (songs[nextIdx] && songs[nextIdx].id) || null;
+        activeRoom.current_key_shift = nextShift;
+        localSongIndex = nextIdx;
+        localKeyShift = nextShift;
+        render();
+        if (songs[nextIdx]) syncLightboxToSong(songs[nextIdx], nextIdx);
+        if (!silent) {
+          onToast('⚡ ซิงก์เพลงและคีย์ล่าสุดจาก Host เรียบร้อยแล้ว ✔');
+        }
+        return true;
+      }
+      if (!silent) {
+        onToast('ส่งคำขอซิงก์ไปยัง Host แล้ว กำลังรอสัญญาณตอบกลับ…');
+      }
+      return false;
+    }
+
     function renderOnlineBar() {
       if (!rootEl) return;
       var bar = rootEl.querySelector('#lrOnlineBar');
       if (!bar) return;
+      var statusBadge = '';
+      if (connectionStatus === 'offline') {
+        statusBadge = '<span class="badge" style="background:rgba(239,68,68,0.18);color:#f87171;border:1px solid rgba(239,68,68,0.4)">🔴 ออฟไลน์ — รอสัญญาณเน็ต</span>';
+      } else if (connectionStatus === 'reconnecting' || connectionStatus === 'connecting') {
+        statusBadge = '<span class="badge" style="background:rgba(245,158,11,0.18);color:#fbbf24;border:1px solid rgba(245,158,11,0.4)">🟡 กำลังต่อสัญญาณซิงก์อัตโนมัติ…</span>';
+      } else {
+        statusBadge = '<span class="badge" style="background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.35)">🟢 ซิงก์เรียลไทม์ปกติ</span>';
+      }
+
       var chips = onlineMembers.map(function (m) {
         return '<span class="lr-online-chip">' +
           '<span class="lr-dot"></span>' +
           (m.role === 'host' ? '👑 ' : '🎸 ') + esc(m.username || 'สมาชิก') +
         '</span>';
       }).join('');
-      bar.innerHTML = '<strong>🟢 ออนไลน์ในห้อง (' + onlineMembers.length + '):</strong> ' +
-        (chips || '<span class="fr-user-sub">กำลังเชื่อมต่อ...</span>');
+
+      var syncActionHtml = isHost
+        ? '<button type="button" class="small ghost" id="lrHostPushSyncBtn" title="ส่งสัญญาณซิงก์เพลง คีย์ และเซ็ตปัจจุบันให้เพื่อนทั้งวงซ้ำทันที">📡 ส่งซิงก์ซ้ำให้ทั้งวง</button>'
+        : '<button type="button" class="small primary" id="lrForceSyncBtn" title="ดึงเพลง คีย์ และเซ็ตล่าสุดจาก Host ทันทีโดยไม่ต้องกดออกจากห้อง">⚡ ซิงก์ทันที</button>';
+
+      bar.style.display = 'flex';
+      bar.style.justifyContent = 'space-between';
+      bar.style.alignItems = 'center';
+      bar.style.flexWrap = 'wrap';
+      bar.style.gap = '8px';
+      bar.innerHTML =
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+          statusBadge +
+          '<strong>ออนไลน์ (' + onlineMembers.length + '):</strong> ' +
+          (chips || '<span class="fr-user-sub">กำลังเชื่อมต่อ...</span>') +
+        '</div>' +
+        '<div class="fr-actions">' + syncActionHtml + '</div>';
+
+      var forceBtn = bar.querySelector('#lrForceSyncBtn');
+      if (forceBtn) {
+        forceBtn.onclick = async function () {
+          forceBtn.disabled = true;
+          forceBtn.textContent = '⏳ กำลังซิงก์…';
+          try {
+            await manualForceSync(false);
+          } finally {
+            if (forceBtn.isConnected) {
+              forceBtn.disabled = false;
+              forceBtn.textContent = '⚡ ซิงก์ทันที';
+            }
+          }
+        };
+      }
+
+      var hostPushBtn = bar.querySelector('#lrHostPushSyncBtn');
+      if (hostPushBtn) {
+        hostPushBtn.onclick = async function () {
+          if (!activeRoom || !isHost) return;
+          hostPushBtn.disabled = true;
+          try {
+            var songs = getSnapshotSongs();
+            var idx = activeRoom.current_song_index || 0;
+            if (songs.length) {
+              await service.broadcastRoomSetlist(activeRoom, songs);
+            }
+            await service.broadcastRoomState(activeRoom, {
+              current_song_index: idx,
+              current_song_id: songs[idx] ? songs[idx].id : null,
+              current_key_shift: activeRoom.current_key_shift || 0,
+              display_mode: displayMode || activeRoom.display_mode || 'image',
+              source: 'host_manual_push'
+            });
+            onToast('📡 ส่งสัญญาณซิงก์เพลง คีย์ และเซ็ตให้เพื่อนทุกคนในห้องแล้ว ✔');
+          } finally {
+            if (hostPushBtn.isConnected) hostPushBtn.disabled = false;
+          }
+        };
+      }
     }
 
     function buildSetlistOptions() {
@@ -926,9 +1122,9 @@
             '<div class="lr-key-controls">' +
               '<span class="keyPill">คีย์เดิม <b>' + esc(origKey) + '</b></span>' +
               '<span class="keyPill">คีย์ที่เล่น <b id="lrPlayKeyVal">' + esc(playKey) + '</b> <small id="lrShiftVal">(' + (curShift >= 0 ? '+' + curShift : curShift) + ')</small></span>' +
-              '<button type="button" class="small lr-touch-btn" id="lrKeyDownBtn"' + (!canControl || curShift <= -12 ? ' disabled' : '') + '>− ลดคีย์</button>' +
+              '<button type="button" class="small lr-touch-btn" id="lrKeyDownBtn"' + (!canControl || curShift <= -11 ? ' disabled' : '') + '>− ลดคีย์</button>' +
               '<button type="button" class="small ghost lr-touch-btn" id="lrKeyResetBtn"' + (!canControl ? ' disabled' : '') + '>รีเซ็ต</button>' +
-              '<button type="button" class="small primary lr-touch-btn" id="lrKeyUpBtn"' + (!canControl || curShift >= 12 ? ' disabled' : '') + '>+ เพิ่มคีย์</button>' +
+              '<button type="button" class="small primary lr-touch-btn" id="lrKeyUpBtn"' + (!canControl || curShift >= 11 ? ' disabled' : '') + '>+ เพิ่มคีย์</button>' +
               '<span class="ctv-btn-group" aria-label="เครื่องหมาย # / b">' +
                 '<button type="button" class="ctv-btn' + (accidentalMode === 'auto' ? ' is-active' : '') + '" data-lr-acc="auto">Auto</button>' +
                 '<button type="button" class="ctv-btn' + (accidentalMode === 'sharp' ? ' is-active' : '') + '" data-lr-acc="sharp">♯</button>' +
@@ -1149,6 +1345,8 @@
             return;
           }
           var songs = getSnapshotSongs();
+          var curPlaying = songs[activeRoom.current_song_index || 0] || null;
+          var curPlayingId = activeRoom.current_song_id || (curPlaying && curPlaying.id) || null;
           var remaining = songs.filter(function (_s, i) { return !setlistSelectedIndices.has(i); });
           if (!remaining.length) {
             onToast('ต้องเหลืออย่างน้อย 1 เพลงในเซ็ตห้อง Live', true);
@@ -1156,15 +1354,32 @@
           }
           var removedCount = songs.length - remaining.length;
           var synced = await service.broadcastRoomSetlist(activeRoom, remaining);
-          activeRoom.setlist_snapshot = synced && synced.length ? synced : remaining;
-          if (activeRoom.current_song_index >= activeRoom.setlist_snapshot.length) {
-            activeRoom.current_song_index = Math.max(0, activeRoom.setlist_snapshot.length - 1);
-            localSongIndex = activeRoom.current_song_index;
+          var finalList = synced && synced.length ? synced : remaining;
+          activeRoom.setlist_snapshot = finalList;
+
+          var nextCurIdx = curPlayingId
+            ? finalList.findIndex(function (s) { return s && s.id === curPlayingId; })
+            : -1;
+          if (nextCurIdx < 0) {
+            nextCurIdx = Math.max(0, Math.min(finalList.length - 1, activeRoom.current_song_index || 0));
           }
+          activeRoom.current_song_index = nextCurIdx;
+          activeRoom.current_song_id = finalList[nextCurIdx] ? finalList[nextCurIdx].id : null;
+          localSongIndex = nextCurIdx;
+
           setlistSelectedIndices.clear();
           setlistBulkMode = false;
-          onToast('🗑 ลบ ' + removedCount + ' เพลงออกจากเซ็ตห้องแล้ว ✔');
           render();
+          if (finalList[nextCurIdx]) syncLightboxToSong(finalList[nextCurIdx], nextCurIdx);
+
+          await service.broadcastRoomState(activeRoom, {
+            current_song_index: nextCurIdx,
+            current_song_id: activeRoom.current_song_id,
+            current_key_shift: activeRoom.current_key_shift || 0,
+            display_mode: displayMode || activeRoom.display_mode || 'image',
+            source: 'bulk_remove'
+          });
+          onToast('🗑 ลบ ' + removedCount + ' เพลงออกจากเซ็ตห้องแล้ว ✔');
         };
       }
 
@@ -1175,6 +1390,10 @@
       });
 
       async function setRoomDisplayMode(nextMode) {
+        if (!isHost && !localOverride) {
+          localOverride = true;
+          onToast('🔓 สลับโหมดดูอิสระเฉพาะหน้าจอคุณแล้ว (กด "กลับไปซิงก์ตาม Host" เมื่อต้องการซิงก์ต่อ)');
+        }
         displayMode = nextMode === 'text' ? 'text' : 'image';
         render();
         if (isHost && activeRoom) {
@@ -1247,7 +1466,7 @@
                 }
                 if (activeRoom && getDisplayedIndex() === songIdx) {
                   render();
-                  syncLightboxToSong(targetSong);
+                  syncLightboxToSong(targetSong, songIdx);
                 }
                 return true;
               }
@@ -1471,7 +1690,15 @@
           if (!localOverride && activeRoom) {
             localSongIndex = activeRoom.current_song_index || 0;
             localKeyShift = normShift(activeRoom.current_key_shift || 0);
+            if (activeRoom.display_mode === 'text' || activeRoom.display_mode === 'image') {
+              displayMode = activeRoom.display_mode;
+            }
             onToast('🔗 กลับไปซิงก์ตาม Host แล้ว');
+            render();
+            var songs = getSnapshotSongs();
+            if (songs[localSongIndex]) syncLightboxToSong(songs[localSongIndex], localSongIndex);
+            manualForceSync(true);
+            return;
           } else {
             onToast('🔓 เปิดโหมดดูอิสระเฉพาะหน้าจอคุณแล้ว');
           }
@@ -1539,6 +1766,7 @@
         return refreshLobbyData();
       },
       syncLinkedSetlist: syncLinkedSetlist,
+      forceResync: function () { return manualForceSync(false); },
       openWithBandGroup: openWithBandGroup,
       joinByCodeAndEnter: joinByCodeAndEnter,
       handleMidiStep: function (direction) {
@@ -1547,7 +1775,8 @@
       },
       isInActiveRoom: function () { return !!activeRoom; },
       isHost: function () { return isHost; },
-      getActiveRoom: function () { return activeRoom; }
+      getActiveRoom: function () { return activeRoom; },
+      getConnectionStatus: function () { return connectionStatus; }
     };
   }
 

@@ -505,8 +505,6 @@
     if (!text || typeof text !== 'string') return '';
     let out = String(text).replace(/\r\n/g, '\n');
 
-    out = sanitizeChordLineText(out);
-
     const allRules = BUILTIN_OCR_CORRECTIONS.concat(Array.isArray(userRules) ? userRules : []);
     for (let i = 0; i < allRules.length; i++) {
       const rule = allRules[i];
@@ -527,16 +525,27 @@
         continue;
       }
 
+      // Only apply OCR_PHRASE_RULES on lines without Thai characters (chord/section lines) so Thai lyrics are never mutated
+      if (!/[\u0E00-\u0E7F]/.test(l)) {
+        l = sanitizeChordLineText(l);
+      }
+
       // 1) Line with ChordPro brackets [Chord]
       if (/\[[^\]]+\]/.test(l)) {
         l = l.replace(/\[([^\]]+)\]/g, function (full, inner) {
-          const inTrim = inner.trim();
+          const inTrim = sanitizeChordLineText(inner).trim();
+          if (/^(?:Pre[- ]?Chorus|Intro|Verse|Chorus|Hook|Solo|Bridge|Outro|Interlude|End|Coda)(?:\s*\d+)?$/i.test(inTrim)) {
+            return '{comment: ' + inTrim + '}';
+          }
+          if (/^\(?x\d+\)?$/i.test(inTrim) || /^\d+x$/i.test(inTrim)) {
+            return '[' + inTrim + ']';
+          }
           if (inTrim.indexOf('|') !== -1 || inTrim.indexOf(' ') !== -1 || inTrim.indexOf('/') !== -1) {
             const toks = inTrim.split(/\s+/).filter(Boolean);
             const validToks = [];
             for (let j = 0; j < toks.length; j++) {
               const tk = toks[j];
-              if (/^[|/]+$/.test(tk) || /^\(x\d+\)$/i.test(tk) || /^x\d+$/i.test(tk)) {
+              if (/^[|/%-]+$/.test(tk) || /^\(?x\d+\)?$/i.test(tk) || /^\d+x$/i.test(tk)) {
                 validToks.push(tk.indexOf('/') !== -1 ? '/' : tk);
               } else {
                 const norm = normalizeOcrChordToken(tk);
@@ -550,9 +559,6 @@
             return validToks.length > 0 ? '[' + validToks.join(' ') + ']' : '';
           }
 
-          if (/^(Intro|Verse|Chorus|Hook|Solo|Bridge|Outro|Interlude|End)$/i.test(inTrim)) {
-            return '{comment: ' + inTrim + '}';
-          }
           const norm = normalizeOcrChordToken(inTrim);
           if (isChordToken(norm)) return '[' + norm + ']';
           if (inTrim === '87') return '[B7]';

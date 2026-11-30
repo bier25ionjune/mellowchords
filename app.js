@@ -1016,10 +1016,14 @@ async function searchRealWebChords(query, optionsOrSignal = null) {
       results.push(hit);
     }
 
-    // หากพบเพลงที่ตรงชื่อเพลงในคลังหรือฐานข้อมูลแล้ว >= 2 รายการ (หรือตรงเป๊ะ 1 รายการ) ไม่ต้องยิงเว็บให้เปลือง
-    const hasStrongDbMatch = results.some(r => String(r.title || '').toLowerCase() === qLower) || results.length >= 2;
-    if (hasStrongDbMatch) {
-      const finalResults = results.slice(0, 8);
+    // หากพบเพลงที่ตรงชื่อเพลงเป๊ะในคลังหรือฐานข้อมูลแล้ว ไม่ต้องยิงเว็บให้เปลือง (แต่หากค้นด้วยชื่อศิลปินหรือคำบางส่วน ให้รวมผลจากเว็บ Chordtabs ด้วย)
+    const hasExactDbTitleMatch = results.some(r => {
+      const rt = String(r.title || '').trim().toLowerCase();
+      const rtFull = `${rt} ${String(r.artist || '').trim().toLowerCase()}`.trim();
+      return rt === qLower || rtFull === qLower;
+    });
+    if (hasExactDbTitleMatch) {
+      const finalResults = results.slice(0, 10);
       const bestKey = finalResults.find(r => r.key)?.key || '';
       return { results: finalResults, webTrueKey: bestKey };
     }
@@ -1343,11 +1347,12 @@ function cacheChordtabsImageInBackground(songId, imageUrl, songRef = null) {
               const book = loadBook();
               const bi = songRef ? book.findIndex(s => s.id === songRef.id) : -1;
               if (bi >= 0 && Array.isArray(book[bi].images)) {
-                const changed = book[bi].images.some(x => typeof x === 'string' && /^https?:\/\//i.test(x) && x.includes('chordtabs.in.th'));
-                if (changed) {
-                  book[bi].images = book[bi].images.map(x =>
-                    typeof x === 'string' && /^https?:\/\//i.test(x) && x.includes('chordtabs.in.th') ? idbKey : x
-                  );
+                const matchIdx = book[bi].images.indexOf(imageUrl);
+                if (matchIdx >= 0) {
+                  book[bi].images[matchIdx] = idbKey;
+                  saveBook(book);
+                } else if (book[bi].images.length === 1 && typeof book[bi].images[0] === 'string' && /^https?:\/\//i.test(book[bi].images[0]) && book[bi].images[0].includes('chordtabs.in.th')) {
+                  book[bi].images[0] = idbKey;
                   saveBook(book);
                 }
               }
@@ -1402,7 +1407,11 @@ function autoSaveSearchedSongToLibrary(song) {
       id: song.id || ('ct-' + (song._ctSongId || Date.now().toString(36))),
       title: song.title,
       artist: song.artist || '',
-      key: song.key || 'C',
+      key: song.key || song.original_key || 'C',
+      original_key: song.original_key || song.key || 'C',
+      chordpro_content: song.chordpro_content || '',
+      source_domain: song.source_domain || '',
+      is_verified: Boolean(song.is_verified),
       text: song.text || '',
       images: Array.isArray(song.images) ? song.images.slice() : [],
       sections: Array.isArray(song.sections) ? song.sections : [],
@@ -1415,6 +1424,8 @@ function autoSaveSearchedSongToLibrary(song) {
       book[idx] = {
         ...book[idx],
         images: cleanEntry.images.length ? cleanEntry.images : (book[idx].images || []),
+        chordpro_content: cleanEntry.chordpro_content || book[idx].chordpro_content || '',
+        original_key: cleanEntry.original_key || book[idx].original_key || book[idx].key || 'C',
         _ctSongId: cleanEntry._ctSongId || book[idx]._ctSongId || null,
         src: cleanEntry.src || book[idx].src || ''
       };
@@ -1837,9 +1848,11 @@ function show(name, push = true) {
     setFocus(false);
     setScroll(false);
     setMetronome(false);
-    releaseWakeLock();
-  } else {
+  }
+  if (name === 'song' || name === 'live-room') {
     requestWakeLock();
+  } else {
+    releaseWakeLock();
   }
 
   scrollTo(0, 0);
@@ -2359,7 +2372,7 @@ function openBulkAddToSetlistModal(songIds) {
               if (!exists) x.songIds.push(sid);
             });
           });
-          renderPls();
+          renderPlaylists();
           if (document.body.dataset.view === 'playlist') renderPlView();
           toast(`เพิ่ม ${ids.length} เพลงเข้าเซ็ต “${pl.name}” เรียบร้อย ✔`);
           bookBulkMode = false;
@@ -2376,11 +2389,12 @@ function openBulkAddToSetlistModal(songIds) {
     const newPlBtn = btn('➕ สร้างเซ็ตใหม่จากเพลงที่เลือก', () => {
       const name = (prompt('ตั้งชื่อเซ็ตลิสต์ใหม่', `เซ็ตเพลงใหม่ (${ids.length} เพลง)`) || '').trim();
       if (!name) return;
-      const newPl = { id: 'pl-' + Date.now().toString(36), name, songIds: [...ids], shared: false };
+      const newPl = { id: uid(), name, songIds: [...ids], shared: false, updatedAt: Date.now() };
       const allPls = getPls();
       allPls.unshift(newPl);
       setPls(allPls);
-      renderPls();
+      schedSync();
+      renderPlaylists();
       toast(`สร้างเซ็ต “${name}” พร้อม ${ids.length} เพลงเรียบร้อย ✔`);
       bookBulkMode = false;
       bookSelectedIds.clear();
@@ -2408,11 +2422,12 @@ async function bulkDeleteSongs(songIds) {
   const F = favs();
   let favChanged = false;
   ids.forEach(id => { if (F.delete(id)) favChanged = true; });
-  if (favChanged) saveFavs(F);
+  if (favChanged) setFavs(F);
   setPls(getPls().map(p => ({
     ...p,
     songIds: (p.songIds || []).filter(it => !idSet.has(normalizePlItem(it).songId))
   })));
+  schedSync();
   if (current && current.song && idSet.has(current.song.id)) {
     current = null;
     if (document.body.dataset.view === 'song') show('home', false);
@@ -2420,7 +2435,7 @@ async function bulkDeleteSongs(songIds) {
   bookSelectedIds.clear();
   bookBulkMode = false;
   renderSongbook();
-  renderPls();
+  renderPlaylists();
   toast(`ลบ ${ids.length} เพลงออกจากคลังแล้ว ✔`);
 }
 
@@ -4427,12 +4442,12 @@ const fromP = r => ({
 function modal(title, build) {
   const ov = mk('div', 'modal'), box = mk('div', 'box'), bar = mk('div', 'row between');
   bar.style.marginBottom = '10px';
-  bar.append(mk('h2', null, title), btn('✕', () => ov.remove(), 'small iconBtn'));
+  bar.append(mk('h2', null, title), btn('✕', () => ov.remove(), 'small iconBtn mclose'));
   box.appendChild(bar);
   ov.onclick = e => { if (e.target === ov) ov.remove(); };
   ov.appendChild(box);
   document.body.appendChild(ov);
-  build(box, () => ov.remove());
+  build(box, () => ov.remove(), ov);
 }
 
 function initClient() {
@@ -5093,10 +5108,33 @@ if ($('#adminSearchClearBtn')) {
 /* ==============================================================================
  * 12.5) User Guide & Version Release Notice System
  * ============================================================================== */
-const CURRENT_VERSION = 'v2.7.0';
-const RELEASE_DATE = '26 พ.ย. 2026';
+const CURRENT_VERSION = 'v2.8.0';
+const RELEASE_DATE = '29 พ.ย. 2026';
 
 const RELEASE_NOTICES = [
+  {
+    version: 'v2.8.0',
+    date: '29 พ.ย. 2026',
+    title: 'ระบบ Self-Healing Live Room (ต่อสัญญาณอัตโนมัติไม่หลุดกลางเวที) + แก้ไขบั๊กครบวงจร',
+    items: [
+      {
+        title: '🔄 Self-Healing Live Room & Watchdog Auto-Reconnect',
+        desc: 'เมื่อสัญญาณเน็ตกระตุกหรือสลับหน้าจอ ระบบต่อท่อซิงก์ใหม่ให้อัตโนมัติพร้อมดึงเพลง คีย์ และเซ็ตล่าสุดจากฐานข้อมูลทุก 4.5 วินาที โดยไม่ต้องกดออกแล้วเข้าห้องใหม่'
+      },
+      {
+        title: '⚡ ปุ่ม "ซิงก์ทันที" (สมาชิก) & "ส่งซิงก์ซ้ำให้ทั้งวง" (Host) + สถานะสัญญาณสด',
+        desc: 'แสดงแถบสถานะ 🟢 ซิงก์ปกติ / 🟡 กำลังต่อสัญญาณใหม่ / 🔴 ออฟไลน์ พร้อมปุ่มกดซิงก์ด่วนในคลิกเดียวและระบบล็อกหน้าจอเปิดค้าง (WakeLock) ตลอดเวลาที่อยู่ในห้อง Live'
+      },
+      {
+        title: '🔑 แก้ไขการเข้าห้องด้วยโค้ด 6 หลัก, โหมดเต็มจอ และระบบค้นหา DB-First',
+        desc: 'รองรับการเข้าห้อง Live ด้วยรหัส 6 หลักบน Cloud 100%, ซิงก์รูปภาพเต็มจอ (Lightbox) ตาม Host ทันที, ค้นหา DB-First + Chordtabs ไม่บล็อกผลลัพธ์ใหม่ และดึงประวัติคำค้นเป็น Dropdown'
+      },
+      {
+        title: '🛠️ แก้ไขบั๊กการจัดการเพลงและเพลย์ลิสต์แบบกลุ่ม (QA Full Pass)',
+        desc: 'แก้ไขการเพิ่ม/ลบเพลงหลายรายการในคลัง เพลย์ลิสต์ และห้อง Live, การลากจัดลำดับเพลง และการจำตำแหน่งเลื่อนของคิวเพลงไม่ให้เด้งกลับรายการที่ 1'
+      }
+    ]
+  },
   {
     version: 'v2.7.0',
     date: '26 พ.ย. 2026',
@@ -5416,15 +5454,16 @@ function openAcct(opts = {}) {
       body.replaceChildren();
       if (requiredGate && ov) {
         const closeBtn = ov.querySelector('.mclose');
-        if (closeBtn) closeBtn.hidden = !(!user || user.isLocal);
+        const mustLock = !user || user.isLocal || user.local;
+        if (closeBtn) closeBtn.hidden = mustLock;
         ov.onclick = e => {
-          if (e.target === ov && user && !user.isLocal) close();
+          if (e.target === ov && !mustLock) close();
         };
       }
 
       const noticeBox = mk('div', 'noticeBanner');
       noticeBox.append(
-        mk('div', null, `📢 <b>อัปเดตระบบ ${escapeHtml(CURRENT_VERSION)}:</b> Gemini 3.8 Flash Low + Precision ChordPro & Auto-Parse`),
+        mk('div', null, `📢 <b>อัปเดตระบบ ${escapeHtml(CURRENT_VERSION)}:</b> ${escapeHtml(RELEASE_NOTICES[0] ? RELEASE_NOTICES[0].title : '')}`),
         btn('ดูประกาศอัปเดต', () => { close(); openNoticeModal(true); }, 'small primary')
       );
       body.appendChild(noticeBox);
@@ -6131,17 +6170,20 @@ function renderPlaylists() {
   }
 }
 
+let plBulkMode = false;
+const plSelectedIndices = new Set();
+
 function openPlaylist(id) {
   curPl = { id };
+  plBulkMode = false;
+  plSelectedIndices.clear();
   show('playlist');
   renderPlView();
 }
 
-let plBulkMode = false;
-const plSelectedIndices = new Set();
-
 function movePlaylistItem(plId, fromIdx, toIdx) {
   if (fromIdx === toIdx) return;
+  plSelectedIndices.clear();
   mutPl(plId, x => {
     if (!Array.isArray(x.songIds)) return;
     if (fromIdx < 0 || fromIdx >= x.songIds.length || toIdx < 0 || toIdx >= x.songIds.length) return;
@@ -6290,8 +6332,7 @@ function renderPlView() {
         if (first.targetKey) {
           const origKey = detectKey(first.text) || first.key;
           if (origKey) {
-            const diff = noteIndex(first.targetKey.replace(/m$/, '')) - noteIndex(origKey.replace(/m$/, ''));
-            startShift = normShift(diff);
+            startShift = calcKeyShift(origKey, first.targetKey);
           }
         }
         openSong(first, startShift);
@@ -7476,7 +7517,10 @@ if (window.MellowSetlistPicker && typeof window.MellowSetlistPicker.createPicker
   setlistPickerInstance = window.MellowSetlistPicker.createPicker({
     getSongbook: () => loadBook(),
     getFavIds: () => [...favs()],
-    searchOnline: (query, signal) => searchRealWebChords(query, signal),
+    searchOnline: async (query) => {
+      const res = await searchRealWebChords(query);
+      return Array.isArray(res) ? res : (res && Array.isArray(res.results) ? res.results : []);
+    },
     loadOnlineSong: (item, allResults) => loadRealWebChordResult(item, allResults),
     saveSongToBook: song => upsertSongToBookForModules(song),
     addSongToSetlist: (setlistId, song) => {
@@ -7721,7 +7765,7 @@ let liveRoomServiceInstance = null;
 let liveRoomUIInstance = null;
 
 function getCurrentUserSummary() {
-  if (user && user.id && !user.local) {
+  if (user && user.id && !user.isLocal && !user.local) {
     return {
       id: user.id,
       username: (profile && profile.username) || (user.email ? user.email.split('@')[0] : 'นักดนตรี'),
@@ -7837,25 +7881,25 @@ function openLiveRoomSongPicker({ room, existingSongs = [], onAddSong }) {
     listEl.style.maxHeight = '52vh';
     listEl.style.overflowY = 'auto';
 
+    function appendSongToLinkedPlaylist(song) {
+      if (!room || typeof room.setlist_id !== 'string' || !room.setlist_id.startsWith('pl:')) return;
+      const plId = room.setlist_id.slice(3);
+      mutPl(plId, pl => {
+        if (!Array.isArray(pl.songIds)) pl.songIds = [];
+        const exists = pl.songIds.some(raw => normalizePlItem(raw).songId === song.id);
+        if (!exists) pl.songIds.push(song.id);
+        if (Array.isArray(pl.items) && !pl.items.some(it => it && it.songId === song.id)) {
+          pl.items.push({ songId: song.id, targetKey: song.key || '' });
+        }
+      });
+    }
+
     async function handlePickSong(song) {
       if (!song) return;
       await onAddSong(song);
       existingIds.add(song.id);
-      // Also persist into underlying saved playlist if room is linked to one
-      if (room && typeof room.setlist_id === 'string' && room.setlist_id.startsWith('pl:')) {
-        const plId = room.setlist_id.slice(3);
-        const pls = getPls();
-        const pl = pls.find(p => p.id === plId);
-        if (pl) {
-          if (!Array.isArray(pl.songIds)) pl.songIds = [];
-          if (!pl.songIds.includes(song.id)) pl.songIds.push(song.id);
-          if (Array.isArray(pl.items) && !pl.items.some(it => it && it.songId === song.id)) {
-            pl.items.push({ songId: song.id, targetKey: song.key || '' });
-          }
-          setPls(pls);
-          renderPls();
-        }
-      }
+      appendSongToLinkedPlaylist(song);
+      renderPlaylists();
       renderLocalList(searchInp.value);
     }
 
@@ -7868,21 +7912,9 @@ function openLiveRoomSongPicker({ room, existingSongs = [], onAddSong }) {
         await onAddSong(s);
         existingIds.add(s.id);
         pickerSelectedIds.delete(s.id);
-        if (room && typeof room.setlist_id === 'string' && room.setlist_id.startsWith('pl:')) {
-          const plId = room.setlist_id.slice(3);
-          const pls = getPls();
-          const pl = pls.find(p => p.id === plId);
-          if (pl) {
-            if (!Array.isArray(pl.songIds)) pl.songIds = [];
-            if (!pl.songIds.includes(s.id)) pl.songIds.push(s.id);
-            if (Array.isArray(pl.items) && !pl.items.some(it => it && it.songId === s.id)) {
-              pl.items.push({ songId: s.id, targetKey: s.key || '' });
-            }
-            setPls(pls);
-          }
-        }
+        appendSongToLinkedPlaylist(s);
       }
-      renderPls();
+      renderPlaylists();
       renderLocalList(searchInp.value);
     }
 
@@ -8382,8 +8414,16 @@ if (window.MellowLiveRoomService && window.MellowLiveRoomUI) {
     onUpdateLightboxImage: (imgUrl, syncMeta = null) => {
       const lb = $('#lightbox');
       if (!lb || lb.hidden) return;
+      if (syncMeta && syncMeta.close) {
+        if ($('#lbClose')) $('#lbClose').click();
+        else lb.hidden = true;
+        return;
+      }
       if (imgUrl && typeof setLightboxImgSrc === 'function') {
         setLightboxImgSrc(imgUrl);
+      } else if (!imgUrl && $('#lbImg')) {
+        $('#lbImg').removeAttribute('src');
+        $('#lbImg').alt = 'กำลังโหลดภาพ หรือเพลงนี้แสดงผลแบบ Text';
       }
       if (syncMeta && _lbCurrentOpts) {
         if (Array.isArray(syncMeta.songs)) _lbCurrentOpts.songs = syncMeta.songs;
@@ -8451,7 +8491,8 @@ checkVersionNotice();
 
 Promise.resolve(authReadyPromise).then(() => {
   if (typeof navigator !== 'undefined' && navigator.webdriver) return;
-  if (!user || user.isLocal) {
+  if (location.hash.startsWith('#/s/') || location.hash.startsWith('#/p/') || isAdminRouteUrl()) return;
+  if (!user || user.isLocal || user.local) {
     openAcct({ required: true });
   }
 });
@@ -8466,7 +8507,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     if (approval === 'pending' || !isUserActive(profile) || isAdminUser()) loadProfile().then(syncAll);
     else syncAll();
-    if (document.body.dataset.view === 'song') requestWakeLock();
+    if (document.body.dataset.view === 'song' || document.body.dataset.view === 'live-room') requestWakeLock();
   }
 });
 setInterval(() => {

@@ -188,7 +188,7 @@
     const forceRespell = mode === 'sharp' || mode === 'flat';
 
     if (clamped === 0 && !forceRespell) {
-      return normalizeThaiChordProPlacement(chordProText);
+      return normalizeThaiChordProPlacement(chordProText).replace(/\[87\]/g, '[B7]');
     }
 
     const normalized = normalizeThaiChordProPlacement(chordProText);
@@ -248,7 +248,7 @@
         } else if (tok === '87') {
           chordHits++;
           items.push({ kind: 'chord', value: 'B7' });
-        } else if (/^\(x\d+\)$/i.test(tok) || /^x\d+$/i.test(tok)) {
+        } else if (/^\(?x\d+\)?$/i.test(tok) || /^\(?\d+x\)?$/i.test(tok) || tok === '%' || tok === '-') {
           items.push({ kind: 'text', value: tok });
         }
       }

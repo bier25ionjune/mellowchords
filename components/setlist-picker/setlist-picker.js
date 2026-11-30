@@ -428,14 +428,14 @@
       bulkAddBtn.type = 'button';
       bulkAddBtn.addEventListener('click', function () {
         if (!addableSelected.length) {
-          toast('กรุณาติ๊กเลือกเพลงที่ยังไม่อยู่ในเซ็ตก่อน', true);
+          notifyToast('กรุณาติ๊กเลือกเพลงที่ยังไม่อยู่ในเซ็ตก่อน', true);
           return;
         }
         addableSelected.forEach(function (it) {
           handleBookAdd(it.song);
           state.selectedBookIds.delete(it.song.id);
         });
-        toast('เพิ่ม ' + addableSelected.length + ' เพลงเข้าเซ็ตแล้ว ✔', false);
+        notifyToast('เพิ่ม ' + addableSelected.length + ' เพลงเข้าเซ็ตแล้ว ✔', false);
         renderBookList();
       });
       bulkBar.appendChild(bulkAddBtn);
@@ -452,7 +452,7 @@
               handleBookRemove(it.song);
               state.selectedBookIds.delete(it.song.id);
             });
-            toast('นำออก ' + removableSelected.length + ' เพลงจากเซ็ตแล้ว', false);
+            notifyToast('นำออก ' + removableSelected.length + ' เพลงจากเซ็ตแล้ว', false);
             renderBookList();
           });
           bulkBar.appendChild(bulkRemBtn);
@@ -562,7 +562,9 @@
         if (controller && controller.signal.aborted) return;
         if (state.destroyed) return;
 
-        state.onlineResults = Array.isArray(results) ? results : [];
+        state.onlineResults = Array.isArray(results)
+          ? results
+          : (results && Array.isArray(results.results) ? results.results : []);
         state.onlineLoading = false;
         onlineSearchBtn.disabled = false;
         renderOnlineList();
@@ -821,6 +823,7 @@
       }
       if (nextOpts.setlistId && nextOpts.setlistId !== prevSetlistId) {
         state.addedResultKeys.clear();
+        state.selectedBookIds.clear();
       }
     }
 
@@ -872,6 +875,7 @@
       state.open = false;
       abortOngoingSearch();
       state.onlineLoading = false;
+      state.selectedBookIds.clear();
       onlineSearchBtn.disabled = false;
 
       root.classList.remove('is-open');
