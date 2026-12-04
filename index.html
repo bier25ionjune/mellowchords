@@ -25,13 +25,13 @@
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700;800&display=swap" rel="stylesheet">
 
 <!-- App Stylesheet & Modular Feature Styles -->
-<link rel="stylesheet" href="app.css?v=2.8.0">
-<link rel="stylesheet" href="components/setlist-picker/setlist-picker.css?v=2.8.0">
-<link rel="stylesheet" href="components/chord-parser/chord-text-viewer.css?v=2.8.0">
-<link rel="stylesheet" href="components/chord-parser/chord-dual-view.css?v=2.8.0">
-<link rel="stylesheet" href="features/midi/midi-settings.css?v=2.8.0">
-<link rel="stylesheet" href="features/friends/friends.css?v=2.8.0">
-<link rel="stylesheet" href="features/live-room/live-room.css?v=2.8.0">
+<link rel="stylesheet" href="app.css?v=2.8.1">
+<link rel="stylesheet" href="components/setlist-picker/setlist-picker.css?v=2.8.1">
+<link rel="stylesheet" href="components/chord-parser/chord-text-viewer.css?v=2.8.1">
+<link rel="stylesheet" href="components/chord-parser/chord-dual-view.css?v=2.8.1">
+<link rel="stylesheet" href="features/midi/midi-settings.css?v=2.8.1">
+<link rel="stylesheet" href="features/friends/friends.css?v=2.8.1">
+<link rel="stylesheet" href="features/live-room/live-room.css?v=2.8.1">
 </head>
 <body data-view="home">
 
@@ -465,6 +465,13 @@
     <button id="lbClose" class="small primary">✕ ปิด</button>
   </div>
   <div id="lbBody" class="lbBody">
+    <div id="lbStatus" class="lbStatus" hidden>
+      <div id="lbStatusMsg" class="lbStatusMsg">กำลังโหลดภาพคอร์ด…</div>
+      <div id="lbStatusActions" class="lbStatusActions" hidden>
+        <button id="lbRetryBtn" type="button" class="small primary">🔄 ลองโหลดใหม่</button>
+        <button id="lbStatusCloseBtn" type="button" class="small ghost">✕ ปิดเต็มจอ</button>
+      </div>
+    </div>
     <img id="lbImg" alt="" referrerpolicy="no-referrer">
   </div>
 </div>
@@ -474,18 +481,18 @@
 
 <!-- Supabase SDK, Feature Modules & App Logic -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="components/setlist-picker/setlist-picker.service.js?v=2.8.0"></script>
-<script src="components/setlist-picker/setlist-picker.js?v=2.8.0"></script>
-<script src="components/chord-parser/chord-text-viewer.js?v=2.8.0"></script>
-<script src="components/chord-parser/chord-parser.service.js?v=2.8.0"></script>
-<script src="components/chord-parser/chord-verify-modal.js?v=2.8.0"></script>
-<script src="components/chord-parser/chord-dual-view.js?v=2.8.0"></script>
-<script src="features/midi/midi-footswitch.js?v=2.8.0"></script>
-<script src="features/midi/midi-settings.js?v=2.8.0"></script>
-<script src="features/friends/friends.service.js?v=2.8.0"></script>
-<script src="features/friends/friends.ui.js?v=2.8.0"></script>
-<script src="features/live-room/live-room.service.js?v=2.8.0"></script>
-<script src="features/live-room/live-room.ui.js?v=2.8.0"></script>
-<script src="app.js?v=2.8.0"></script>
+<script src="components/setlist-picker/setlist-picker.service.js?v=2.8.1"></script>
+<script src="components/setlist-picker/setlist-picker.js?v=2.8.1"></script>
+<script src="components/chord-parser/chord-text-viewer.js?v=2.8.1"></script>
+<script src="components/chord-parser/chord-parser.service.js?v=2.8.1"></script>
+<script src="components/chord-parser/chord-verify-modal.js?v=2.8.1"></script>
+<script src="components/chord-parser/chord-dual-view.js?v=2.8.1"></script>
+<script src="features/midi/midi-footswitch.js?v=2.8.1"></script>
+<script src="features/midi/midi-settings.js?v=2.8.1"></script>
+<script src="features/friends/friends.service.js?v=2.8.1"></script>
+<script src="features/friends/friends.ui.js?v=2.8.1"></script>
+<script src="features/live-room/live-room.service.js?v=2.8.1"></script>
+<script src="features/live-room/live-room.ui.js?v=2.8.1"></script>
+<script src="app.js?v=2.8.1"></script>
 </body>
 </html>

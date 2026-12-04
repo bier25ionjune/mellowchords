@@ -1305,77 +1305,226 @@ function resolveChordtabsMetaViaJina(targetUrl, timeoutMs = 4500) {
   return p;
 }
 
-function cacheChordtabsImageInBackground(songId, imageUrl, songRef = null) {
-  if (!songId || !imageUrl) return;
-  const idbKey = `ct-img-${songId}`;
-  if (inFlightCtBgCache.has(idbKey)) return;
-  inFlightCtBgCache.add(idbKey);
+const DEVICE_IMG_LRU_KEY = 'nightChordbook.imgCacheLru.v1';
+const MAX_DEVICE_IMG_CACHE = 250;
+const inFlightDeviceImgCache = new Map();
 
-  // Extract raw origin URL if already wrapped in wsrv/weserv
-  let originUrl = imageUrl;
+function unwrapProxyImageUrl(rawUrl) {
+  let out = String(rawUrl || '').trim();
+  if (!out) return '';
   try {
-    if (imageUrl.includes('wsrv.nl') || imageUrl.includes('weserv.nl')) {
-      const u = new URL(imageUrl);
+    if (out.includes('wsrv.nl') || out.includes('weserv.nl')) {
+      const u = new URL(out);
       const inner = u.searchParams.get('url');
-      if (inner) originUrl = /^https?:\/\//i.test(inner) ? inner : 'https://' + inner;
+      if (inner) {
+        out = /^https?:\/\//i.test(inner) ? inner : 'https://' + inner;
+      }
     }
   } catch {}
-  if (originUrl.includes('chordtabs.in.th/img/nm/')) {
-    setCachedCtImgUrl(songId, originUrl);
+  return out;
+}
+
+function normalizeRemoteImageCacheKey(rawUrl, ctSongId = '') {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return ctSongId ? `ct-img-${ctSongId}` : '';
+  if (/^(?:img-|ct-img-|url-|sb-)/i.test(clean)) return clean;
+  if (ctSongId && /^\d+$/.test(String(ctSongId))) return `ct-img-${ctSongId}`;
+  const originUrl = unwrapProxyImageUrl(clean);
+  if (!/^https?:\/\//i.test(originUrl)) return '';
+  const ctNumMatch = originUrl.match(/chordtabs\.in\.th\/img\/nm\/(\d+)\.(?:png|jpe?g|webp|gif)/i);
+  if (ctNumMatch) return `ct-img-${ctNumMatch[1]}`;
+  try {
+    const u = new URL(originUrl);
+    if (u.hostname.includes('supabase.co') && u.pathname.includes('/storage/v1/object/')) {
+      const mImg = u.pathname.match(/\/(img-[^/?#]+)\.[a-z0-9]+$/i);
+      if (mImg) return mImg[1];
+      return 'sb-' + hash(u.origin + u.pathname);
+    }
+    u.searchParams.delete('_t');
+    u.searchParams.delete('_lb');
+    u.searchParams.delete('_retry');
+    return 'url-' + hash(u.toString());
+  } catch {
+    return 'url-' + hash(originUrl);
+  }
+}
+
+function isEvictableDeviceCacheKey(key) {
+  return typeof key === 'string' && /^(?:ct-img-|url-|sb-)/i.test(key);
+}
+
+function touchDeviceImgCacheLru(key) {
+  if (!isEvictableDeviceCacheKey(key)) return;
+  try {
+    const raw = localStorage.getItem(DEVICE_IMG_LRU_KEY);
+    const lru = raw ? JSON.parse(raw) : {};
+    const map = (lru && typeof lru === 'object' && !Array.isArray(lru)) ? lru : {};
+    map[key] = Date.now();
+    const entries = Object.entries(map);
+    if (entries.length > MAX_DEVICE_IMG_CACHE) {
+      entries.sort((a, b) => (a[1] || 0) - (b[1] || 0));
+      const excess = entries.length - MAX_DEVICE_IMG_CACHE;
+      for (let i = 0; i < excess; i++) {
+        const oldKey = entries[i][0];
+        delete map[oldKey];
+        if (isEvictableDeviceCacheKey(oldKey)) {
+          idbDel(oldKey).catch(() => {});
+        }
+      }
+    }
+    localStorage.setItem(DEVICE_IMG_LRU_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+async function getCachedDeviceImageBlob(keyOrUrl, ctSongId = '') {
+  if (!keyOrUrl && !ctSongId) return null;
+  const candidates = [];
+  const pushKey = k => { if (k && !candidates.includes(k)) candidates.push(k); };
+  const raw = String(keyOrUrl || '').trim();
+  if (/^(?:img-|ct-img-|url-|sb-)/i.test(raw)) pushKey(raw);
+  if (ctSongId) pushKey(`ct-img-${ctSongId}`);
+  const normKey = normalizeRemoteImageCacheKey(raw, ctSongId);
+  pushKey(normKey);
+  for (const k of candidates) {
+    try {
+      const b = await idbGet(k);
+      if (b instanceof Blob && b.size > 0) {
+        touchDeviceImgCacheLru(k);
+        return { key: k, blob: b };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function cacheRemoteImageInDevice(imageUrl, opts = {}) {
+  const raw = String(imageUrl || '').trim();
+  if (!raw || /^(?:data:|blob:)/i.test(raw)) return Promise.resolve(null);
+  const ctSongId = opts.ctSongId ? String(opts.ctSongId) : '';
+  const songRef = opts.songRef || null;
+  const originUrl = unwrapProxyImageUrl(raw);
+  if (!/^https?:\/\//i.test(originUrl)) return Promise.resolve(null);
+
+  const idbKey = normalizeRemoteImageCacheKey(originUrl, ctSongId);
+  if (!idbKey) return Promise.resolve(null);
+  if (inFlightDeviceImgCache.has(idbKey)) return inFlightDeviceImgCache.get(idbKey);
+
+  if (ctSongId && originUrl.includes('chordtabs.in.th/img/nm/')) {
+    setCachedCtImgUrl(ctSongId, originUrl);
   }
 
-  (async () => {
+  const job = (async () => {
     try {
       const existing = await idbGet(idbKey).catch(() => null);
-      if (existing) return;
+      if (existing instanceof Blob && existing.size > 0) {
+        touchDeviceImgCacheLru(idbKey);
+        return idbKey;
+      }
 
-      const proxies = [
+      const fetchCandidates = [];
+      const isSupabaseSigned = originUrl.includes('supabase.co') && originUrl.includes('/storage/v1/object/');
+      if (isSupabaseSigned) {
+        fetchCandidates.push(originUrl);
+      }
+      if (raw !== originUrl && (raw.includes('wsrv.nl') || raw.includes('weserv.nl'))) {
+        fetchCandidates.push(raw);
+      }
+      fetchCandidates.push(
         `https://wsrv.nl/?url=${encodeURIComponent(originUrl)}&output=webp&q=85&w=1400&we`,
         `https://images.weserv.nl/?url=${encodeURIComponent(originUrl)}&output=webp`
-      ];
+      );
+      if (!isSupabaseSigned && !fetchCandidates.includes(originUrl)) {
+        fetchCandidates.push(originUrl);
+      }
 
-      for (const proxyUrl of proxies) {
+      for (const candidateUrl of fetchCandidates) {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 4000);
+        const timer = setTimeout(() => ctrl.abort(), 4500);
         try {
-          const res = await fetch(proxyUrl, { signal: ctrl.signal });
+          const res = await fetch(candidateUrl, { signal: ctrl.signal });
           clearTimeout(timer);
           const ct = (res.headers.get('content-type') || '').toLowerCase();
           if (res.ok && ct.startsWith('image/')) {
             const blob = await res.blob();
             if (blob && blob.size > 0) {
               await idbPut(idbKey, blob);
-              // Upgrade in-memory songRef and saved book record if present
-              if (songRef && Array.isArray(songRef.images)) {
+              touchDeviceImgCacheLru(idbKey);
+              if (ctSongId && idbKey !== `ct-img-${ctSongId}`) {
+                await idbPut(`ct-img-${ctSongId}`, blob).catch(() => {});
+                touchDeviceImgCacheLru(`ct-img-${ctSongId}`);
+              }
+              if (ctSongId && songRef && Array.isArray(songRef.images)) {
+                const ctKey = `ct-img-${ctSongId}`;
                 const idx = songRef.images.indexOf(imageUrl);
-                if (idx >= 0) songRef.images[idx] = idbKey;
+                if (idx >= 0) songRef.images[idx] = ctKey;
                 else if (songRef.images.length === 1 && /^https?:\/\//i.test(songRef.images[0])) {
-                  songRef.images[0] = idbKey;
+                  songRef.images[0] = ctKey;
+                }
+                const book = loadBook();
+                const bi = book.findIndex(s => s.id === songRef.id);
+                if (bi >= 0 && Array.isArray(book[bi].images)) {
+                  const matchIdx = book[bi].images.indexOf(imageUrl);
+                  if (matchIdx >= 0) {
+                    book[bi].images[matchIdx] = ctKey;
+                    saveBook(book);
+                  } else if (book[bi].images.length === 1 && typeof book[bi].images[0] === 'string' && /^https?:\/\//i.test(book[bi].images[0]) && book[bi].images[0].includes('chordtabs.in.th')) {
+                    book[bi].images[0] = ctKey;
+                    saveBook(book);
+                  }
                 }
               }
-              const book = loadBook();
-              const bi = songRef ? book.findIndex(s => s.id === songRef.id) : -1;
-              if (bi >= 0 && Array.isArray(book[bi].images)) {
-                const matchIdx = book[bi].images.indexOf(imageUrl);
-                if (matchIdx >= 0) {
-                  book[bi].images[matchIdx] = idbKey;
-                  saveBook(book);
-                } else if (book[bi].images.length === 1 && typeof book[bi].images[0] === 'string' && /^https?:\/\//i.test(book[bi].images[0]) && book[bi].images[0].includes('chordtabs.in.th')) {
-                  book[bi].images[0] = idbKey;
-                  saveBook(book);
-                }
-              }
-              return;
+              return idbKey;
             }
           }
         } catch {
           clearTimeout(timer);
         }
       }
+      return null;
     } finally {
+      inFlightDeviceImgCache.delete(idbKey);
       inFlightCtBgCache.delete(idbKey);
     }
   })();
+
+  inFlightDeviceImgCache.set(idbKey, job);
+  inFlightCtBgCache.add(idbKey);
+  return job;
+}
+
+function cacheChordtabsImageInBackground(songId, imageUrl, songRef = null) {
+  if (!songId || !imageUrl) return;
+  cacheRemoteImageInDevice(imageUrl, { ctSongId: songId, songRef });
+}
+
+function prewarmSongsImageCache(songs, currentIdx = 0, lookahead = 2) {
+  if (!Array.isArray(songs) || !songs.length || navigator.onLine === false) return;
+  const start = Math.max(0, Number(currentIdx) || 0);
+  const targets = [];
+  for (let offset = 1; offset <= lookahead; offset++) {
+    const s = songs[start + offset];
+    if (s && s.type !== 'break') targets.push(s);
+  }
+  if (!targets.length) return;
+  setTimeout(async () => {
+    for (const s of targets) {
+      const ctId = s._ctSongId || extractChordtabsId(s.src || s.url || '') || '';
+      const imgs = Array.isArray(s.images) && s.images.length
+        ? s.images
+        : (ctId ? [`https://chordtabs.in.th/img/nm/${ctId}.png`] : []);
+      const first = imgs[0];
+      if (!first || typeof first !== 'string') continue;
+      if (/^(?:data:|blob:)/i.test(first)) continue;
+      const existing = await getCachedDeviceImageBlob(first, ctId);
+      if (existing) continue;
+      const urlToFetch = /^ct-img-(\d+)$/i.test(first)
+        ? `https://chordtabs.in.th/img/nm/${first.match(/^ct-img-(\d+)$/i)[1]}.png`
+        : first;
+      if (/^https?:\/\//i.test(urlToFetch)) {
+        await cacheRemoteImageInDevice(urlToFetch, { ctSongId: ctId }).catch(() => {});
+      }
+    }
+  }, 600);
 }
 
 function saveChordtabsGlobalCache(song) {
@@ -1867,6 +2016,14 @@ function show(name, push = true) {
     return;
   }
   const prevView = document.body.dataset.view;
+  if (prevView !== name) {
+    if (typeof closeLightbox === 'function' && $('#lightbox') && !$('#lightbox').hidden) {
+      closeLightbox();
+    }
+    document.querySelectorAll('.modal:not(#requiredLoginModal):not(#pendingGate)').forEach(m => {
+      try { m.remove(); } catch {}
+    });
+  }
   if (prevView === 'editor' && name !== 'editor' && typeof revokeEdImgUrls === 'function') {
     revokeEdImgUrls();
     edImgs = [];
@@ -3122,7 +3279,14 @@ async function loadGallery(song) {
 
   const ctSongId = song._ctSongId || extractChordtabsId(song.src || '');
   const resolvedItems = await Promise.all(song.images.map(async id => {
-    if (typeof id === 'string' && (id.startsWith('http://') || id.startsWith('https://') || id.startsWith('data:'))) {
+    if (typeof id === 'string' && id.startsWith('data:')) {
+      return { kind: 'url', id, url: id };
+    }
+    if (typeof id === 'string' && (id.startsWith('http://') || id.startsWith('https://'))) {
+      const cached = await getCachedDeviceImageBlob(id, ctSongId);
+      if (cached && cached.blob) {
+        return { kind: 'blob', id, url: URL.createObjectURL(cached.blob), origUrl: id };
+      }
       return { kind: 'url', id, url: id };
     }
     const b = await getImg(id);
@@ -3171,10 +3335,27 @@ async function loadGallery(song) {
     let fallbackQueue = [];
     let triedMetaResolve = false;
     let settled = false;
+    let loadingSafetyTimer = null;
 
     const clearLoading = () => {
+      if (loadingSafetyTimer) {
+        clearTimeout(loadingSafetyTimer);
+        loadingSafetyTimer = null;
+      }
       imgWrap.classList.remove('loading');
       if (skel.parentNode) skel.remove();
+    };
+
+    const armLoadingSafety = () => {
+      if (loadingSafetyTimer) clearTimeout(loadingSafetyTimer);
+      loadingSafetyTimer = setTimeout(() => {
+        if (tok !== galTok || settled) return;
+        if (im.complete && im.naturalWidth > 0) {
+          im.onload();
+        } else {
+          im.onerror();
+        }
+      }, 12000);
     };
 
     const showRetryBox = () => {
@@ -3195,7 +3376,8 @@ async function loadGallery(song) {
         song._metaPromise = null;
         imgWrap.classList.add('loading');
         imgWrap.prepend(skel);
-        setImgSrc(entry.url);
+        armLoadingSafety();
+        setImgSrc(entry.origUrl || entry.url);
       }, 'primary small');
       const searchFetchBtn = btn('🔍 ค้นหาและดึงภาพใหม่', async () => {
         searchFetchBtn.disabled = true;
@@ -3233,8 +3415,12 @@ async function loadGallery(song) {
       settled = true;
       clearLoading();
       galUrls[galIdx] = im.src;
-      if (isRemote && ctSongId) {
-        cacheChordtabsImageInBackground(ctSongId, im.src, song);
+      if (isRemote) {
+        if (ctSongId) {
+          cacheChordtabsImageInBackground(ctSongId, im.src, song);
+        } else {
+          cacheRemoteImageInDevice(im.src, { songRef: song });
+        }
       }
     };
 
@@ -3277,6 +3463,7 @@ async function loadGallery(song) {
       if (fallbackQueue.length) {
         const nextUrl = fallbackQueue.shift();
         galUrls[galIdx] = nextUrl;
+        armLoadingSafety();
         setImgSrc(nextUrl);
         return;
       }
@@ -3286,10 +3473,14 @@ async function loadGallery(song) {
     if (isRemote) {
       imgWrap.classList.add('loading');
       imgWrap.appendChild(skel);
+      armLoadingSafety();
     }
     imgWrap.appendChild(im);
     g.appendChild(imgWrap);
     setImgSrc(entry.url);
+    if (im.complete && im.naturalWidth > 0) {
+      im.onload();
+    }
   });
 
   // Enrich title/artist/key in background if metadata promise resolves while viewing
@@ -3311,6 +3502,10 @@ async function loadGallery(song) {
       }
       if (changed) renderSong(false);
     }).catch(() => {});
+  }
+
+  if (activeSetlistContext && Array.isArray(activeSetlistContext.songs)) {
+    prewarmSongsImageCache(activeSetlistContext.songs, activeSetlistContext.index || 0, 2);
   }
 
   applyImgInvertFilter();
@@ -3612,40 +3807,135 @@ $('#editBtn').onclick = () => openEditor(current.song);
 
 let _lbSetlistEl = null;
 let _lbCurrentOpts = null;
+let _lbImgTok = 0;
+let _lbOwnedBlobUrl = '';
+
+function revokeLightboxBlobUrl() {
+  if (_lbOwnedBlobUrl) {
+    try { URL.revokeObjectURL(_lbOwnedBlobUrl); } catch {}
+    _lbOwnedBlobUrl = '';
+  }
+}
+
+function setLightboxStatus(mode, message = '') {
+  const statusEl = $('#lbStatus');
+  const msgEl = $('#lbStatusMsg');
+  const actionsEl = $('#lbStatusActions');
+  const lbImg = $('#lbImg');
+  if (!statusEl) return;
+  if (mode === 'hidden') {
+    statusEl.hidden = true;
+    if (actionsEl) actionsEl.hidden = true;
+    if (lbImg) lbImg.hidden = false;
+    return;
+  }
+  statusEl.hidden = false;
+  if (msgEl) {
+    msgEl.textContent = message || (mode === 'error'
+      ? 'ไม่สามารถโหลดภาพคอร์ดได้ในขณะนี้'
+      : '⏳ กำลังโหลดภาพคอร์ด…');
+  }
+  if (actionsEl) actionsEl.hidden = mode !== 'error';
+  if (lbImg) lbImg.hidden = mode === 'error';
+}
 
 function setLightboxImgSrc(url) {
   const lbImg = $('#lbImg');
-  if (!lbImg || !url) return;
-  const cleanOrig = String(url).replace(/^https:\/\/(?:wsrv\.nl|images\.weserv\.nl)\/\?url=([^&]+).*$/i, (_m, enc) => {
-    try { return decodeURIComponent(enc); } catch { return url; }
-  });
-  lbImg.dataset.origSrc = cleanOrig;
+  if (!lbImg) return;
+  const rawUrl = String(url || '').trim();
+  if (!rawUrl) {
+    setLightboxStatus('loading', '⏳ กำลังเตรียมภาพคอร์ด…');
+    return;
+  }
+  const tok = ++_lbImgTok;
+  const cleanOrig = unwrapProxyImageUrl(rawUrl);
+  lbImg.dataset.origSrc = cleanOrig || rawUrl;
   lbImg.dataset.fallbackStep = '0';
   lbImg.referrerPolicy = 'no-referrer';
-  if (typeof url === 'string' && (url.includes('wsrv.nl') || url.includes('weserv.nl'))) {
-    lbImg.crossOrigin = 'anonymous';
-  } else {
-    lbImg.removeAttribute('crossorigin');
-  }
-  lbImg.onerror = () => {
-    const step = Number(lbImg.dataset.fallbackStep || '0');
-    const base = lbImg.dataset.origSrc || lbImg.src || '';
-    if (!/^https?:\/\//i.test(base)) return;
-    if (step === 0) {
-      lbImg.dataset.fallbackStep = '1';
+  lbImg.hidden = false;
+
+  const applySrc = (targetSrc, isOwnedBlob = false) => {
+    if (tok !== _lbImgTok) {
+      if (isOwnedBlob && targetSrc && targetSrc.startsWith('blob:')) {
+        try { URL.revokeObjectURL(targetSrc); } catch {}
+      }
+      return;
+    }
+    revokeLightboxBlobUrl();
+    if (isOwnedBlob) _lbOwnedBlobUrl = targetSrc;
+    if (typeof targetSrc === 'string' && (targetSrc.includes('wsrv.nl') || targetSrc.includes('weserv.nl'))) {
       lbImg.crossOrigin = 'anonymous';
-      lbImg.src = 'https://wsrv.nl/?url=' + encodeURIComponent(base) + '&output=webp&q=85&w=1400&we';
-    } else if (step === 1) {
-      lbImg.dataset.fallbackStep = '2';
-      lbImg.crossOrigin = 'anonymous';
-      lbImg.src = 'https://images.weserv.nl/?url=' + encodeURIComponent(base) + '&output=png&we';
-    } else if (step === 2) {
-      lbImg.dataset.fallbackStep = '3';
+    } else {
       lbImg.removeAttribute('crossorigin');
-      lbImg.src = base + (base.includes('?') ? '&' : '?') + '_lb=' + Date.now();
+    }
+    lbImg.onload = () => {
+      if (tok !== _lbImgTok) return;
+      if (lbImg.naturalWidth === 0) {
+        lbImg.onerror();
+        return;
+      }
+      setLightboxStatus('hidden');
+      if (/^https?:\/\//i.test(lbImg.src)) {
+        cacheRemoteImageInDevice(lbImg.src).catch(() => {});
+      }
+    };
+    lbImg.onerror = () => {
+      if (tok !== _lbImgTok) return;
+      const step = Number(lbImg.dataset.fallbackStep || '0');
+      const base = lbImg.dataset.origSrc || lbImg.src || '';
+      if (!/^https?:\/\//i.test(base)) {
+        setLightboxStatus('error', 'ไม่สามารถเปิดภาพคอร์ดนี้ได้ (ไฟล์ภาพไม่สมบูรณ์หรือถูกลบ)');
+        return;
+      }
+      if (step === 0) {
+        lbImg.dataset.fallbackStep = '1';
+        lbImg.crossOrigin = 'anonymous';
+        lbImg.src = 'https://wsrv.nl/?url=' + encodeURIComponent(base) + '&output=webp&q=85&w=1400&we';
+      } else if (step === 1) {
+        lbImg.dataset.fallbackStep = '2';
+        lbImg.crossOrigin = 'anonymous';
+        lbImg.src = 'https://images.weserv.nl/?url=' + encodeURIComponent(base) + '&output=png&we';
+      } else if (step === 2) {
+        lbImg.dataset.fallbackStep = '3';
+        lbImg.removeAttribute('crossorigin');
+        lbImg.src = base + (base.includes('?') ? '&' : '?') + '_lb=' + Date.now();
+      } else {
+        setLightboxStatus('error', 'ไม่สามารถโหลดภาพคอร์ดได้ในขณะนี้ กรุณาลองใหม่หรือปิดโหมดเต็มจอ');
+      }
+    };
+    lbImg.src = targetSrc;
+    if (lbImg.complete && lbImg.naturalWidth > 0) {
+      lbImg.onload();
     }
   };
-  lbImg.src = url;
+
+  if (/^(?:blob:|data:)/i.test(rawUrl)) {
+    setLightboxStatus('hidden');
+    applySrc(rawUrl, false);
+    return;
+  }
+
+  setLightboxStatus('loading', '⏳ กำลังโหลดภาพคอร์ด…');
+  getCachedDeviceImageBlob(rawUrl).then(cached => {
+    if (tok !== _lbImgTok) return;
+    if (cached && cached.blob) {
+      const bUrl = URL.createObjectURL(cached.blob);
+      applySrc(bUrl, true);
+      return;
+    }
+    const fallbackUrl = /^ct-img-(\d+)$/i.test(rawUrl)
+      ? `https://chordtabs.in.th/img/nm/${rawUrl.match(/^ct-img-(\d+)$/i)[1]}.png`
+      : rawUrl;
+    if (/^https?:\/\//i.test(fallbackUrl)) {
+      applySrc(fallbackUrl, false);
+    } else {
+      setLightboxStatus('error', 'ไม่พบไฟล์ภาพคอร์ดในเครื่อง');
+    }
+  }).catch(() => {
+    if (tok !== _lbImgTok) return;
+    if (/^https?:\/\//i.test(rawUrl)) applySrc(rawUrl, false);
+    else setLightboxStatus('error', 'ไม่สามารถโหลดภาพคอร์ดได้');
+  });
 }
 
 function renderLightboxFloatingSetlist(opts) {
@@ -3711,18 +4001,39 @@ function renderLightboxFloatingSetlist(opts) {
   }
 }
 
-function openLightbox(url, opts = null) {
-  setLightboxImgSrc(url);
-  $('#lbBody').classList.remove('zoom');
-  $('#lightbox').hidden = false;
-  renderLightboxFloatingSetlist(opts);
-}
-$('#lbClose').onclick = () => {
-  $('#lightbox').hidden = true;
+function closeLightbox() {
+  _lbImgTok++;
+  revokeLightboxBlobUrl();
+  const lb = $('#lightbox');
+  if (lb) lb.hidden = true;
+  setLightboxStatus('hidden');
   if (_lbSetlistEl && _lbSetlistEl.parentNode) _lbSetlistEl.remove();
   _lbSetlistEl = null;
   _lbCurrentOpts = null;
-};
+}
+
+function openLightbox(url, opts = null) {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) {
+    toast('ยังไม่มีภาพคอร์ดสำหรับขยายเต็มจอ', true);
+    return;
+  }
+  $('#lbBody').classList.remove('zoom');
+  $('#lightbox').hidden = false;
+  setLightboxImgSrc(cleanUrl);
+  renderLightboxFloatingSetlist(opts);
+}
+
+$('#lbClose').onclick = closeLightbox;
+if ($('#lbStatusCloseBtn')) $('#lbStatusCloseBtn').onclick = closeLightbox;
+if ($('#lbRetryBtn')) {
+  $('#lbRetryBtn').onclick = () => {
+    const lbImg = $('#lbImg');
+    const retryUrl = lbImg && (lbImg.dataset.origSrc || lbImg.src);
+    if (retryUrl) setLightboxImgSrc(retryUrl);
+    else closeLightbox();
+  };
+}
 $('#lbZoom').onclick = () => $('#lbBody').classList.toggle('zoom');
 
 let fs = LS.get(FSK, 1.65);
@@ -3743,6 +4054,10 @@ function setFocus(on) {
   if (on) {
     scrollTo(0, 0);
     requestWakeLock();
+  } else {
+    requestAnimationFrame(() => {
+      if (typeof setHH === 'function') setHH();
+    });
   }
 }
 $('#focusBtn').onclick = () => setFocus(true);
@@ -3800,10 +4115,23 @@ $('#speedBtn').onclick = () => {
 );
 
 addEventListener('keydown', e => {
-  if (e.key === 'Escape' && $('#lightbox') && !$('#lightbox').hidden) {
-    e.preventDefault();
-    $('#lbClose').click();
-    return;
+  if (e.key === 'Escape') {
+    if ($('#lightbox') && !$('#lightbox').hidden) {
+      e.preventDefault();
+      closeLightbox();
+      return;
+    }
+    const openModals = Array.from(document.querySelectorAll('.modal'));
+    if (openModals.length) {
+      const topModal = openModals[openModals.length - 1];
+      const closeBtn = topModal.querySelector('.mclose');
+      const isLockedGate = topModal.id === 'pendingGate' || (topModal.id === 'requiredLoginModal' && closeBtn && closeBtn.hidden);
+      if (!isLockedGate) {
+        e.preventDefault();
+        topModal.remove();
+        return;
+      }
+    }
   }
   const activeEl = document.activeElement;
   if (activeEl && (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) || activeEl.isContentEditable)) return;
@@ -4125,18 +4453,19 @@ async function fetchImageBlobForOcr(url) {
     if (!res.ok) throw new Error('อ่านภาพไม่ได้');
     return res.blob();
   }
-  let originUrl = url;
-  try {
-    if (url.includes('wsrv.nl') || url.includes('weserv.nl')) {
-      const u = new URL(url);
-      const inner = u.searchParams.get('url');
-      if (inner) originUrl = /^https?:\/\//i.test(inner) ? inner : 'https://' + inner;
-    }
-  } catch {}
-  const candidates = [
+  const localCached = await getCachedDeviceImageBlob(url);
+  if (localCached && localCached.blob) {
+    return localCached.blob;
+  }
+  let originUrl = unwrapProxyImageUrl(url);
+  const candidates = [];
+  if (originUrl.includes('supabase.co') && originUrl.includes('/storage/v1/object/')) {
+    candidates.push(originUrl);
+  }
+  candidates.push(
     `https://wsrv.nl/?url=${encodeURIComponent(originUrl)}&output=png`,
     `https://images.weserv.nl/?url=${encodeURIComponent(originUrl)}&output=png`
-  ];
+  );
   for (const proxyUrl of candidates) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
@@ -4145,7 +4474,13 @@ async function fetchImageBlobForOcr(url) {
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && ct.startsWith('image/')) {
         const b = await res.blob();
-        if (b && b.size > 0) return b;
+        if (b && b.size > 0) {
+          const cacheKey = normalizeRemoteImageCacheKey(originUrl);
+          if (cacheKey) {
+            idbPut(cacheKey, b).then(() => touchDeviceImgCacheLru(cacheKey)).catch(() => {});
+          }
+          return b;
+        }
       }
     } catch {} finally {
       clearTimeout(timer);
@@ -4560,12 +4895,21 @@ const fromP = (r, old) => {
 function modal(title, build) {
   const ov = mk('div', 'modal'), box = mk('div', 'box'), bar = mk('div', 'row between');
   bar.style.marginBottom = '10px';
-  bar.append(mk('h2', null, title), btn('✕', () => ov.remove(), 'small iconBtn mclose'));
+  const close = () => {
+    if (ov.parentNode) ov.remove();
+  };
+  bar.append(mk('h2', null, title), btn('✕', close, 'small iconBtn mclose'));
   box.appendChild(bar);
-  ov.onclick = e => { if (e.target === ov) ov.remove(); };
+  ov.onclick = e => { if (e.target === ov) close(); };
   ov.appendChild(box);
   document.body.appendChild(ov);
-  build(box, () => ov.remove(), ov);
+  try {
+    build(box, close, ov);
+  } catch (err) {
+    close();
+    console.error('[Modal] Failed to render modal:', err);
+    throw err;
+  }
   return ov;
 }
 
@@ -6209,7 +6553,7 @@ async function syncAll() {
     syncing = false;
     renderPlaylists();
     renderSongbook();
-    if (!$('#plView').hidden) renderPlView();
+    if (!$('#plView').hidden && !window.__mellowDragging) renderPlView();
     if (typeof liveRoomUIInstance !== 'undefined' && liveRoomUIInstance && typeof liveRoomUIInstance.syncLinkedSetlist === 'function') {
       liveRoomUIInstance.syncLinkedSetlist(null, { silent: true });
     }
@@ -6377,48 +6721,119 @@ function openQuickMoveModal(title, fromIdx, total, onMove) {
 function attachPointerReorder(container, itemSelector, handleSelector, idxAttr, onMove) {
   if (!container) return;
   container.querySelectorAll(handleSelector).forEach(handle => {
+    handle.onclick = e => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
     handle.onpointerdown = e => {
       const srcEl = handle.closest(itemSelector);
       if (!srcEl) return;
       e.preventDefault();
+      e.stopPropagation();
       const fromIdx = Number(srcEl.dataset[idxAttr]);
       let targetIdx = fromIdx;
+      let lastClientX = e.clientX;
+      let lastClientY = e.clientY;
+      let autoScrollRaf = null;
+      let finished = false;
+      const pointerId = e.pointerId;
+
+      window.__mellowDragging = true;
       srcEl.classList.add('is-dragging');
-      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      try { handle.setPointerCapture(pointerId); } catch (_) {}
 
       const clearOver = () => {
+        if (!container.isConnected) return;
         container.querySelectorAll(itemSelector).forEach(el => el.classList.remove('is-drag-over'));
       };
 
-      const onMoveEv = ev => {
+      const updateTargetAt = (cx, cy) => {
+        if (!srcEl.isConnected || !container.isConnected) return;
         clearOver();
-        const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+        const hit = document.elementFromPoint(cx, cy);
         const overEl = hit ? hit.closest(itemSelector) : null;
         if (overEl && container.contains(overEl)) {
-          targetIdx = Number(overEl.dataset[idxAttr]);
-          if (targetIdx !== fromIdx) overEl.classList.add('is-drag-over');
+          const nextIdx = Number(overEl.dataset[idxAttr]);
+          if (!Number.isNaN(nextIdx)) {
+            targetIdx = nextIdx;
+            if (targetIdx !== fromIdx) overEl.classList.add('is-drag-over');
+          }
         }
       };
 
-      const onUpEv = () => {
+      const stepAutoScroll = () => {
+        if (finished || !srcEl.isConnected) {
+          autoScrollRaf = null;
+          return;
+        }
+        const edge = 72;
+        let dy = 0;
+        if (lastClientY < edge) {
+          dy = -Math.ceil(((edge - lastClientY) / edge) * 14);
+        } else if (lastClientY > window.innerHeight - edge) {
+          dy = Math.ceil(((lastClientY - (window.innerHeight - edge)) / edge) * 14);
+        }
+        if (dy !== 0) {
+          window.scrollBy(0, dy);
+          updateTargetAt(lastClientX, lastClientY);
+          autoScrollRaf = requestAnimationFrame(stepAutoScroll);
+        } else {
+          autoScrollRaf = null;
+        }
+      };
+
+      const onMoveEv = ev => {
+        if (finished) return;
+        if (!srcEl.isConnected) {
+          finish(false);
+          return;
+        }
+        lastClientX = ev.clientX;
+        lastClientY = ev.clientY;
+        updateTargetAt(lastClientX, lastClientY);
+        if (!autoScrollRaf && (lastClientY < 72 || lastClientY > window.innerHeight - 72)) {
+          autoScrollRaf = requestAnimationFrame(stepAutoScroll);
+        }
+      };
+
+      const finish = commit => {
+        if (finished) return;
+        finished = true;
+        if (autoScrollRaf) {
+          cancelAnimationFrame(autoScrollRaf);
+          autoScrollRaf = null;
+        }
         window.removeEventListener('pointermove', onMoveEv);
         window.removeEventListener('pointerup', onUpEv);
-        window.removeEventListener('pointercancel', onUpEv);
+        window.removeEventListener('pointercancel', onCancelEv);
+        handle.removeEventListener('lostpointercapture', onCancelEv);
+        try {
+          if (handle.hasPointerCapture && handle.hasPointerCapture(pointerId)) {
+            handle.releasePointerCapture(pointerId);
+          }
+        } catch (_) {}
+        window.__mellowDragging = false;
+        window.__mellowLastDragEndAt = Date.now();
         srcEl.classList.remove('is-dragging');
         clearOver();
-        if (!isNaN(fromIdx) && !isNaN(targetIdx) && targetIdx !== fromIdx) {
+        if (commit && srcEl.isConnected && !Number.isNaN(fromIdx) && !Number.isNaN(targetIdx) && targetIdx !== fromIdx) {
           onMove(fromIdx, targetIdx);
         }
       };
 
+      const onUpEv = () => finish(true);
+      const onCancelEv = () => finish(false);
+
       window.addEventListener('pointermove', onMoveEv);
       window.addEventListener('pointerup', onUpEv);
-      window.addEventListener('pointercancel', onUpEv);
+      window.addEventListener('pointercancel', onCancelEv);
+      handle.addEventListener('lostpointercapture', onCancelEv);
     };
   });
 }
 
 function renderPlView() {
+  const savedScrollY = (document.body.dataset.view === 'playlist') ? window.scrollY : 0;
   const box = $('#plSongs'), bar = $('#plBar'), lk = $('#plLink');
   [box, bar, lk].forEach(e => e.replaceChildren());
   lk.className = '';
@@ -6427,7 +6842,7 @@ function renderPlView() {
 
   if (curPl.shared) {
     $('#plTitle').textContent = '🎼 ' + curPl.data.name + ' (แชร์มา)';
-    songs = curPl.data.songs.map(s => ({
+    songs = curPl.data.songs.map((s, realIdx) => ({
       id: 'sh-' + (curPl.token || 'link').slice(0, 6) + '-' + s.id,
       title: s.title,
       artist: s.artist,
@@ -6435,7 +6850,8 @@ function renderPlView() {
       text: s.text,
       shift: s.shift || 0,
       cue: s.cue || '',
-      sections: s.sections || []
+      sections: s.sections || [],
+      _realPlIdx: realIdx
     }));
     bar.append(
       btn('▶️ เริ่มเล่นเซ็ตนี้', () => {
@@ -6453,22 +6869,24 @@ function renderPlView() {
     }
     $('#plTitle').textContent = '🎼 ' + p.name;
     const book = loadBook();
-    const allLookup = [...book];
+    const bookById = new Map(book.map(s => [s.id, s]));
     items = (p.songIds || []).map(normalizePlItem);
 
-    // Build playable songs list
+    // Build visible songs list while tracking each item's exact index in p.songIds
     songs = [];
-    items.forEach(it => {
+    items.forEach((it, realIdx) => {
       if (it.type === 'break') {
         songs.push({
           type: 'break',
           id: it.id,
           title: it.title || 'ช่วงพูดคุย / พักเบรก',
-          cue: it.cue || ''
+          cue: it.cue || '',
+          _realPlIdx: realIdx,
+          _plItem: it
         });
         return;
       }
-      let found = allLookup.find(s => s.id === it.songId);
+      let found = it.songId ? bookById.get(it.songId) : null;
       if (!found && it.title) found = it;
       if (found) {
         songs.push({
@@ -6477,7 +6895,9 @@ function renderPlView() {
           singer: it.singer || found.singer || '',
           bpm: it.bpm || found.bpm || '',
           cue: it.cue || found.cue || '',
-          itemId: it.id
+          itemId: it.id,
+          _realPlIdx: realIdx,
+          _plItem: it
         });
       }
     });
@@ -6533,11 +6953,12 @@ function renderPlView() {
     );
 
     if (plBulkMode) {
-      const allSelected = p.songIds.length > 0 && p.songIds.every((_x, i) => plSelectedIndices.has(i));
+      const visibleRealIndices = songs.map(s => s._realPlIdx);
+      const allSelected = visibleRealIndices.length > 0 && visibleRealIndices.every(i => plSelectedIndices.has(i));
       bar.append(
-        btn(allSelected ? 'ล้างที่เลือก' : `☑️ ทั้งหมด (${p.songIds.length})`, () => {
+        btn(allSelected ? 'ล้างที่เลือก' : `☑️ ทั้งหมด (${visibleRealIndices.length})`, () => {
           if (allSelected) plSelectedIndices.clear();
-          else p.songIds.forEach((_x, i) => plSelectedIndices.add(i));
+          else visibleRealIndices.forEach(i => plSelectedIndices.add(i));
           renderPlView();
         }, 'small ghost'),
         btn(`🗑 ลบออกจากเซ็ต (${plSelectedIndices.size})`, () => {
@@ -6586,8 +7007,20 @@ function renderPlView() {
     return;
   }
 
+  // Move by visible neighbor index so hidden/orphan entries never stall ↑ / ↓ / Quick Jump
+  const moveByVisibleIndex = (visFrom, visTo) => {
+    if (!p || visFrom === visTo) return;
+    if (visFrom < 0 || visFrom >= songs.length || visTo < 0 || visTo >= songs.length) return;
+    const realFrom = songs[visFrom]._realPlIdx;
+    const realTo = songs[visTo]._realPlIdx;
+    movePlaylistItem(p.id, realFrom, realTo);
+  };
+
   let songIndex = 0;
+  const frag = document.createDocumentFragment();
   songs.forEach((s, idx) => {
+    const targetPlIdx = typeof s._realPlIdx === 'number' ? s._realPlIdx : idx;
+
     if (s.type === 'break') {
       const breakCard = mk('div', 'plBreakCard');
       const left = mk('div', 'row');
@@ -6600,34 +7033,22 @@ function renderPlView() {
       }
       left.append(mk('span', 'plBreakIcon', '🎙️'), bTitleWrap);
 
-      const curPlIndex = p ? p.songIds.findIndex(x => {
-        const norm = normalizePlItem(x);
-        return norm.id === s.id;
-      }) : -1;
-      const targetPlIdx = curPlIndex >= 0 ? curPlIndex : idx;
-
       if (p) {
         breakCard.dataset.plIdx = String(targetPlIdx);
         const handle = mk('span', 'dragHandle', '⠿');
         handle.title = 'ลากเพื่อจัดลำดับ';
-        const jumpBtn = btn(`#${targetPlIdx + 1}`, () => openQuickMoveModal(s.title, targetPlIdx, p.songIds.length, (f, t) => movePlaylistItem(p.id, f, t)), 'orderJumpBtn');
+        const jumpBtn = btn(`#${idx + 1}`, e => {
+          e.stopPropagation();
+          openQuickMoveModal(s.title, idx, songs.length, (vf, vt) => moveByVisibleIndex(vf, vt));
+        }, 'orderJumpBtn');
         jumpBtn.title = 'แตะเพื่อย้ายคิว';
         left.prepend(handle, jumpBtn);
       }
 
       const actions = mk('div', 'itemActions');
-
-      const mv = d => {
-        if (!p) return;
-        mutPl(p.id, x => {
-          const j = targetPlIdx + d;
-          if (j >= 0 && j < x.songIds.length) [x.songIds[targetPlIdx], x.songIds[j]] = [x.songIds[j], x.songIds[targetPlIdx]];
-        });
-        renderPlView();
-      };
       actions.append(
-        btn('↑', () => mv(-1)),
-        btn('↓', () => mv(1)),
+        btn('↑', () => moveByVisibleIndex(idx, idx - 1)),
+        btn('↓', () => moveByVisibleIndex(idx, idx + 1)),
         btn('✕', () => {
           if (!p) return;
           mutPl(p.id, x => { x.songIds.splice(targetPlIdx, 1); });
@@ -6636,7 +7057,7 @@ function renderPlView() {
       );
 
       breakCard.append(left, actions);
-      box.appendChild(breakCard);
+      frag.appendChild(breakCard);
       return;
     }
 
@@ -6666,7 +7087,7 @@ function renderPlView() {
 
     const openThisSong = () => {
       const playableOnly = songs.filter(x => x.type !== 'break');
-      const playIdx = playableOnly.findIndex(x => (x.itemId && s.itemId ? x.itemId === s.itemId : x.id === s.id));
+      const playIdx = playableOnly.findIndex(x => x._realPlIdx === targetPlIdx);
       activeSetlistContext = {
         plId: p ? p.id : 'shared',
         name: p ? p.name : curPl.data.name,
@@ -6683,45 +7104,42 @@ function renderPlView() {
 
     mainBtn.onclick = (e) => {
       e.stopPropagation();
+      if (Date.now() - (window.__mellowLastDragEndAt || 0) < 300) return;
       openThisSong();
     };
 
     row.onclick = (e) => {
-      if (e.target.closest('.itemActions') || e.target.closest('button')) return;
+      if (
+        e.target.closest('.itemActions') ||
+        e.target.closest('button') ||
+        e.target.closest('.dragHandle') ||
+        e.target.closest('input') ||
+        Date.now() - (window.__mellowLastDragEndAt || 0) < 300
+      ) return;
       openThisSong();
     };
 
     if (p && plBulkMode) {
-      const curPlIndexForCb = p.songIds.findIndex(x => {
-        const norm = normalizePlItem(x);
-        return (norm.id && s.itemId ? norm.id === s.itemId : norm.songId === s.id);
-      });
-      const targetCbIdx = curPlIndexForCb >= 0 ? curPlIndexForCb : idx;
       const cb = document.createElement('input');
       cb.type = 'checkbox';
-      cb.checked = plSelectedIndices.has(targetCbIdx);
+      cb.checked = plSelectedIndices.has(targetPlIdx);
       cb.style.cssText = 'width:20px;height:20px;flex-shrink:0;margin-right:8px;accent-color:#10b981;cursor:pointer';
       cb.onclick = e => {
         e.stopPropagation();
-        if (cb.checked) plSelectedIndices.add(targetCbIdx);
-        else plSelectedIndices.delete(targetCbIdx);
+        if (cb.checked) plSelectedIndices.add(targetPlIdx);
+        else plSelectedIndices.delete(targetPlIdx);
         renderPlView();
       };
       topRow.appendChild(cb);
     }
 
     if (p) {
-      const curPlIndexForOrder = p.songIds.findIndex(x => {
-        const norm = normalizePlItem(x);
-        return (norm.id && s.itemId ? norm.id === s.itemId : norm.songId === s.id);
-      });
-      const targetOrderIdx = curPlIndexForOrder >= 0 ? curPlIndexForOrder : idx;
-      row.dataset.plIdx = String(targetOrderIdx);
+      row.dataset.plIdx = String(targetPlIdx);
       const handle = mk('span', 'dragHandle', '⠿');
       handle.title = 'ลากเพื่อจัดลำดับ';
-      const jumpBtn = btn(`#${targetOrderIdx + 1}`, e => {
+      const jumpBtn = btn(`#${idx + 1}`, e => {
         e.stopPropagation();
-        openQuickMoveModal(s.title, targetOrderIdx, p.songIds.length, (f, t) => movePlaylistItem(p.id, f, t));
+        openQuickMoveModal(s.title, idx, songs.length, (vf, vt) => moveByVisibleIndex(vf, vt));
       }, 'orderJumpBtn');
       jumpBtn.title = 'แตะเพื่อย้ายคิว';
       topRow.append(handle, jumpBtn);
@@ -6731,25 +7149,12 @@ function renderPlView() {
 
     if (p) {
       const actions = mk('div', 'itemActions');
-      const curPlItem = items.find(it => (it.id && s.itemId ? it.id === s.itemId : it.songId === s.id)) || items[idx] || {};
-      const curPlIndex = p.songIds.findIndex(x => {
-        const norm = normalizePlItem(x);
-        return (norm.id && s.itemId ? norm.id === s.itemId : norm.songId === s.id);
-      });
-      const targetPlIdx = curPlIndex >= 0 ? curPlIndex : idx;
-
-      const mv = d => {
-        mutPl(p.id, x => {
-          const j = targetPlIdx + d;
-          if (j >= 0 && j < x.songIds.length) [x.songIds[targetPlIdx], x.songIds[j]] = [x.songIds[j], x.songIds[targetPlIdx]];
-        });
-        renderPlView();
-      };
+      const curPlItem = s._plItem || items[targetPlIdx] || {};
       const editCueBtn = btn('✏️ สคริปต์/คีย์', () => openEditPlaylistItemModal(p.id, curPlItem, s), 'small secondary');
       actions.append(
         editCueBtn,
-        btn('↑', () => mv(-1)),
-        btn('↓', () => mv(1)),
+        btn('↑', () => moveByVisibleIndex(idx, idx - 1)),
+        btn('↓', () => moveByVisibleIndex(idx, idx + 1)),
         btn('✕', () => {
           mutPl(p.id, x => { x.songIds.splice(targetPlIdx, 1); });
           renderPlView();
@@ -6769,13 +7174,19 @@ function renderPlView() {
     }
     row.appendChild(cuesRow);
 
-    box.appendChild(row);
+    frag.appendChild(row);
   });
+
+  box.appendChild(frag);
 
   if (p) {
     attachPointerReorder(box, '[data-pl-idx]', '.dragHandle', 'plIdx', (fromIdx, toIdx) => {
       movePlaylistItem(p.id, fromIdx, toIdx);
     });
+  }
+
+  if (savedScrollY > 0 && document.body.dataset.view === 'playlist') {
+    window.scrollTo({ top: savedScrollY, left: 0, behavior: 'instant' });
   }
 }
 
@@ -8458,8 +8869,16 @@ async function verifySongImagesReady(song) {
       continue;
     }
     if (/^https?:\/\//i.test(entry)) {
+      const localCached = await getCachedDeviceImageBlob(entry, song._ctSongId || '');
+      if (localCached && localCached.blob) {
+        validEntries.push(entry);
+        continue;
+      }
       const ok = await verifyImageUrlLoads(entry, 4500);
-      if (ok) validEntries.push(entry);
+      if (ok) {
+        validEntries.push(entry);
+        cacheRemoteImageInDevice(entry, { ctSongId: song._ctSongId || '' }).catch(() => {});
+      }
     }
   }
   if (validEntries.length) {
@@ -8612,8 +9031,19 @@ if (window.MellowLiveRoomService && window.MellowLiveRoomUI) {
       if (!rawKey || typeof rawKey !== 'string') return '';
       const key = rawKey.trim();
       if (!key) return '';
-      if (/^(https?:|data:|blob:)/i.test(key)) return key;
+      if (/^(?:data:|blob:)/i.test(key)) return key;
+      const cacheKey = normalizeRemoteImageCacheKey(key) || key;
+      if (lrBlobUrlCache.has(cacheKey)) return lrBlobUrlCache.get(cacheKey);
       if (lrBlobUrlCache.has(key)) return lrBlobUrlCache.get(key);
+      try {
+        const cached = await getCachedDeviceImageBlob(key);
+        if (cached && cached.blob) {
+          const url = URL.createObjectURL(cached.blob);
+          setLrBlobCache(cached.key || cacheKey, url);
+          return url;
+        }
+      } catch (_) {}
+      if (/^https?:\/\//i.test(key)) return key;
       try {
         const blob = await getImg(key);
         if (blob instanceof Blob && blob.size > 0) {
@@ -8625,6 +9055,17 @@ if (window.MellowLiveRoomService && window.MellowLiveRoomUI) {
       const ctMatch = key.match(/^ct-img-(\d+)$/i);
       if (ctMatch) return `https://chordtabs.in.th/img/nm/${ctMatch[1]}.png`;
       return '';
+    },
+    cacheImageUrl: (url, meta) => {
+      if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return;
+      const ctId = (meta && meta.ctSongId) || (meta && meta.song && (meta.song._ctSongId || extractChordtabsId(meta.song.src || meta.song.url || ''))) || '';
+      cacheRemoteImageInDevice(url, { ctSongId: ctId }).catch(() => {});
+    },
+    prewarmSongs: (songs, currentIdx) => {
+      prewarmSongsImageCache(songs, currentIdx, 2);
+    },
+    onQuickMove: (title, fromIdx, total, onMove) => {
+      openQuickMoveModal(title, fromIdx, total, onMove);
     },
     transposeText: (txt) => txt,
     transposeChord: (ch, sh) => transposeChord(ch, sh, preferFlat(ch, sh)),
@@ -8645,15 +9086,17 @@ if (window.MellowLiveRoomService && window.MellowLiveRoomUI) {
       const lb = $('#lightbox');
       if (!lb || lb.hidden) return;
       if (syncMeta && syncMeta.close) {
-        if ($('#lbClose')) $('#lbClose').click();
-        else lb.hidden = true;
+        closeLightbox();
         return;
       }
       if (imgUrl && typeof setLightboxImgSrc === 'function') {
         setLightboxImgSrc(imgUrl);
-      } else if (!imgUrl && $('#lbImg')) {
-        $('#lbImg').removeAttribute('src');
-        $('#lbImg').alt = 'กำลังโหลดภาพ หรือเพลงนี้แสดงผลแบบ Text';
+      } else if (!imgUrl && !syncMeta?.keepImage) {
+        if ($('#lbImg')) {
+          $('#lbImg').removeAttribute('src');
+          $('#lbImg').alt = 'กำลังโหลดภาพ หรือเพลงนี้แสดงผลแบบ Text';
+        }
+        setLightboxStatus('loading', (syncMeta && syncMeta.statusMessage) || '⏳ กำลังโหลดภาพคอร์ดเพลงนี้…');
       }
       if (syncMeta && _lbCurrentOpts) {
         if (Array.isArray(syncMeta.songs)) _lbCurrentOpts.songs = syncMeta.songs;
@@ -8693,8 +9136,16 @@ window.__mellowModules = {
 /* ==============================================================================
  * 15) การเริ่มต้นระบบ (Initialization)
  * ============================================================================== */
-const setHH = () => document.documentElement.style.setProperty('--hh', $('#hdr').offsetHeight + 'px');
+const setHH = () => {
+  const hdr = $('#hdr');
+  if (!hdr) return;
+  const h = hdr.offsetHeight;
+  if (h > 0) {
+    document.documentElement.style.setProperty('--hh', h + 'px');
+  }
+};
 addEventListener('resize', setHH);
+addEventListener('orientationchange', () => setTimeout(setHH, 120));
 setHH();
 
 if (navigator.storage && navigator.storage.persist) {

@@ -1363,9 +1363,44 @@ summary {
 }
 
 .lbBody {
+  position: relative;
   flex: 1;
   overflow: auto;
   -webkit-overflow-scrolling: touch;
+}
+
+.lbStatus {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  background: rgba(9, 9, 11, 0.92);
+  color: var(--text, #f4f4f6);
+  z-index: 2;
+}
+
+.lbStatus[hidden] {
+  display: none !important;
+}
+
+.lbStatusMsg {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: #e4e4e7;
+  max-width: 360px;
+  line-height: 1.5;
+}
+
+.lbStatusActions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
 }
 
 .lbBody img {
@@ -1373,6 +1408,10 @@ summary {
   display: block;
   max-width: none;
   background: #fff;
+}
+
+.lbBody img[hidden] {
+  display: none !important;
 }
 
 .lbBody.zoom img {

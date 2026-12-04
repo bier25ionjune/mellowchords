@@ -1,8 +1,8 @@
 'use strict';
 
-const CACHE_NAME = 'mellowchords-v31';
+const CACHE_NAME = 'mellowchords-v32';
 const IMG_CACHE_NAME = 'mellowchords-imgs-v1';
-const MAX_IMG_CACHE = 150;
+const MAX_IMG_CACHE = 250;
 const LOCAL_STATIC_ASSETS = [
   './',
   './index.html',
@@ -79,6 +79,23 @@ async function putImageInCache(req, res) {
   } catch {}
 }
 
+function normalizeImgCacheRequest(req, url) {
+  try {
+    const clean = new URL(url.toString());
+    if (clean.hostname.includes('supabase.co') && clean.pathname.includes('/storage/v1/object/')) {
+      clean.search = '';
+      return new Request(clean.toString(), { method: 'GET' });
+    }
+    if (clean.hostname.includes('chordtabs.in.th')) {
+      clean.searchParams.delete('_t');
+      clean.searchParams.delete('_lb');
+      clean.searchParams.delete('_retry');
+      return new Request(clean.toString(), { method: 'GET' });
+    }
+  } catch {}
+  return req;
+}
+
 function normalizeShellCacheKey(req) {
   try {
     const u = new URL(req.url);
@@ -94,7 +111,7 @@ function offlineResponse(msg = 'Offline') {
   return new Response(msg, { status: 503, statusText: 'Service Unavailable', headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
 }
 
-// Fetch: network-first for HTML & versioned assets, capped Cache-First for image proxy, bypass for dynamic APIs
+// Fetch: network-first for HTML & versioned assets, capped Cache-First for chord images, bypass for dynamic APIs
 self.addEventListener('fetch', event => {
   const req = event.request;
   const url = new URL(req.url);
@@ -102,16 +119,21 @@ self.addEventListener('fetch', event => {
   // Non-GET requests (e.g. Supabase Auth/DB POST/PUT/DELETE): pass through directly to network
   if (req.method !== 'GET') return;
 
-  // Capped Cache-First image cache for wsrv.nl & images.weserv.nl (only res.ok image responses)
-  if (url.hostname === 'wsrv.nl' || url.hostname.endsWith('.wsrv.nl') || url.hostname.includes('weserv.nl')) {
+  // Capped Cache-First image cache for wsrv.nl, images.weserv.nl, Chordtabs images, and Supabase Storage chord images
+  const isImageProxy = url.hostname === 'wsrv.nl' || url.hostname.endsWith('.wsrv.nl') || url.hostname.includes('weserv.nl');
+  const isChordtabsImg = url.hostname.includes('chordtabs.in.th') && (url.pathname.includes('/img/') || /\.(?:png|jpe?g|webp|gif)$/i.test(url.pathname));
+  const isSupabaseStorageImg = url.hostname.includes('supabase.co') && url.pathname.includes('/storage/v1/object/') && /\.(?:png|jpe?g|webp|gif)$/i.test(url.pathname);
+
+  if (isImageProxy || isChordtabsImg || isSupabaseStorageImg) {
+    const imgKey = normalizeImgCacheRequest(req, url);
     event.respondWith(
       caches.open(IMG_CACHE_NAME).then(cache =>
-        cache.match(req).then(cached => {
+        cache.match(imgKey).then(cached => {
           if (cached) return cached;
           return fetch(req).then(networkResponse => {
             const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
-            if (networkResponse && networkResponse.ok && ct.startsWith('image/')) {
-              putImageInCache(req, networkResponse.clone());
+            if (networkResponse && ((networkResponse.ok && ct.startsWith('image/')) || (isChordtabsImg && networkResponse.type === 'opaque'))) {
+              putImageInCache(imgKey, networkResponse.clone());
             }
             return networkResponse;
           }).catch(() => offlineResponse('Image unavailable offline'));
@@ -121,7 +143,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Completely bypass Service Worker interception for Supabase, Vision AI, Jina Reader, LRCLIB, and CORS proxies
+  // Completely bypass Service Worker interception for Supabase APIs, Vision AI, Jina Reader, LRCLIB, and CORS proxies
   // Note: allow fonts.googleapis.com to be cached for offline Thai font rendering
   if (
     url.hostname.includes('supabase.co') ||
