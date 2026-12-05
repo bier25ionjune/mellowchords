@@ -1555,7 +1555,7 @@ summary {
     padding: 0 !important;
     font-size: 14pt !important;
   }
-  header, #side, #bottomNav, .dock, .songTopBar, .setlistNav, .focusTopBar, .viewToggles, #toast, .modal {
+  header, #songTabBar, #side, #bottomNav, .dock, .songTopBar, .setlistNav, .focusTopBar, .viewToggles, #toast, .modal {
     display: none !important;
   }
   .app, #pane {
@@ -2842,6 +2842,295 @@ button,
 .shDelBtn:hover {
   color: #f87171;
   background: rgba(248, 113, 113, 0.12);
+}
+
+/* ==============================================================================
+ * 16) Browser-Style Multi-Song Tab Bar (Preload & Instant Switch on Stage)
+ * ============================================================================== */
+.songTabBar {
+  position: sticky;
+  top: var(--hdr-h, 56px);
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px max(12px, env(safe-area-inset-right, 0px)) 6px max(12px, env(safe-area-inset-left, 0px));
+  background: rgba(14, 14, 18, 0.94);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.songTabBar[hidden] {
+  display: none !important;
+}
+
+body[data-view="admin"] #songTabBar,
+body[data-view="live-room"] #songTabBar {
+  display: none !important;
+}
+
+.songTabList {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 1px 0;
+}
+
+.songTabList::-webkit-scrollbar {
+  display: none;
+}
+
+.songTab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  max-width: 230px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  user-select: none;
+}
+
+.songTab:hover {
+  background: var(--panel2);
+  border-color: var(--line-light);
+  color: var(--text);
+}
+
+.songTab.active {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.18), rgba(245, 158, 11, 0.08));
+  border-color: rgba(245, 158, 11, 0.65);
+  color: var(--text);
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.16);
+}
+
+.songTabDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--line-light);
+  flex-shrink: 0;
+}
+
+.songTab.active .songTabDot {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
+}
+
+.songTabTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 128px;
+}
+
+.songTabKey {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--chord);
+  flex-shrink: 0;
+  line-height: 1.35;
+}
+
+.songTab.active .songTabKey {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.songTabClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  min-height: 24px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.songTabClose:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.songTabAddBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--accent-hover);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.songTabAddBtn:hover {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: var(--accent);
+}
+
+.songTabAddBtn:active {
+  transform: scale(0.97);
+}
+
+.tabAddPlus {
+  font-size: 1rem;
+  line-height: 1;
+  font-weight: 800;
+}
+
+/* Keep Song Tab Bar reachable in Stage / Focus Mode */
+body.focus #songTabBar {
+  position: fixed;
+  top: calc(60px + env(safe-area-inset-top, 0px));
+  left: 0;
+  right: 0;
+  z-index: 55;
+  background: rgba(12, 12, 16, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.22);
+}
+
+body.focus.has-song-tabs #pane {
+  padding-top: calc(114px + env(safe-area-inset-top, 0px)) !important;
+}
+
+@media (max-width: 520px) {
+  .songTab {
+    max-width: 175px;
+    padding: 4px 4px 4px 8px;
+    font-size: 0.8rem;
+  }
+  .songTabTitle {
+    max-width: 96px;
+  }
+  .songTabAddBtn {
+    padding: 4px 9px;
+    font-size: 0.8rem;
+  }
+  .tabAddLabel {
+    display: none;
+  }
+}
+
+/* Quick Switcher item row with separate +Tab background queue action */
+.qsItemRow {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+}
+
+.qsItemRow > .qsItem {
+  flex: 1;
+  min-width: 0;
+}
+
+.qsTabBtn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 10px;
+  min-width: 68px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--accent-hover);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.qsTabBtn:hover {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: var(--accent);
+}
+
+.qsTabBtn:active {
+  transform: scale(0.97);
+}
+
+/* Enhanced Short Share Link Card inside Playlist View */
+.plLink {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 14px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: rgba(245, 158, 11, 0.06);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+}
+
+.plLinkHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plLinkRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plLinkInput {
+  flex: 1;
+  min-width: 200px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.84rem;
+}
+
+.plLinkWarn {
+  font-size: 0.82rem;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 10px;
+  padding: 8px 10px;
+  line-height: 1.45;
 }
 
 
