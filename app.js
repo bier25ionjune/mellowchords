@@ -3004,21 +3004,7 @@ function syncActiveTabMeta() {
   renderSongTabBar();
 }
 
-function renderSongTabBar() {
-  const bar = $('#songTabBar');
-  const list = $('#songTabList');
-  if (!bar || !list) return;
-
-  const hasTabs = songTabs.length > 0;
-  bar.hidden = !hasTabs;
-  document.body.classList.toggle('has-song-tabs', hasTabs);
-
-  if (!hasTabs) {
-    list.replaceChildren();
-    if (typeof setHH === 'function') setHH();
-    return;
-  }
-
+function buildSongTabFragment() {
   const frag = document.createDocumentFragment();
   const inSongView = document.body.dataset.view === 'song';
 
@@ -3063,13 +3049,36 @@ function renderSongTabBar() {
     frag.appendChild(tabEl);
   });
 
-  list.replaceChildren(frag);
+  return frag;
+}
+
+function renderSongTabBar() {
+  const bar = $('#songTabBar');
+  const list = $('#songTabList');
+  if (!bar || !list) return;
+
+  const hasTabs = songTabs.length > 0;
+  bar.hidden = !hasTabs;
+  document.body.classList.toggle('has-song-tabs', hasTabs);
+
+  if (!hasTabs) {
+    list.replaceChildren();
+    if (typeof renderLightboxControls === 'function') renderLightboxControls();
+    if (typeof setHH === 'function') setHH();
+    return;
+  }
+
+  list.replaceChildren(buildSongTabFragment());
 
   const activeEl = list.querySelector('.songTab.active');
   if (activeEl && typeof activeEl.scrollIntoView === 'function') {
     try {
       activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
     } catch {}
+  }
+
+  if (typeof renderLightboxControls === 'function') {
+    renderLightboxControls();
   }
 
   if (typeof setHH === 'function') {
@@ -3649,10 +3658,18 @@ async function loadGallery(song) {
   if (!song.images || !song.images.length) {
     if (wrap) wrap.hidden = true;
     g.hidden = true;
+    if (typeof isSongLightboxOpen === 'function' && isSongLightboxOpen()) {
+      closeLightbox();
+    }
     return;
   }
   if (wrap) wrap.hidden = false;
   g.hidden = false;
+  if (typeof isSongLightboxOpen === 'function' && isSongLightboxOpen()) {
+    const lbBody = $('#lbBody');
+    if (lbBody) lbBody.classList.remove('zoom');
+    setLightboxStatus('loading', `⏳ กำลังโหลดภาพคอร์ด “${song.title || ''}”…`);
+  }
 
   const ctSongId = song._ctSongId || extractChordtabsId(song.src || '');
   const resolvedItems = await Promise.all(song.images.map(async id => {
@@ -3792,6 +3809,13 @@ async function loadGallery(song) {
       settled = true;
       clearLoading();
       galUrls[galIdx] = im.src;
+      if (galIdx === 0 && typeof isSongLightboxOpen === 'function' && isSongLightboxOpen()) {
+        const lbStatusEl = $('#lbStatus');
+        const lbImgEl = $('#lbImg');
+        if ((lbStatusEl && !lbStatusEl.hidden) || (lbImgEl && (!lbImgEl.src || lbImgEl.naturalWidth === 0))) {
+          setLightboxImgSrc(im.src);
+        }
+      }
       if (isRemote) {
         if (ctSongId) {
           cacheChordtabsImageInBackground(ctSongId, im.src, song);
@@ -3859,6 +3883,15 @@ async function loadGallery(song) {
       im.onload();
     }
   });
+
+  if (typeof isSongLightboxOpen === 'function' && isSongLightboxOpen()) {
+    if (galUrls.length > 0) {
+      setLightboxImgSrc(galUrls[0]);
+      if (typeof renderLightboxControls === 'function') renderLightboxControls();
+    } else {
+      setLightboxStatus('error', 'ไม่พบภาพคอร์ดสำหรับเพลงนี้');
+    }
+  }
 
   // Enrich title/artist/key in background if metadata promise resolves while viewing
   if (song._metaPromise) {
@@ -4392,6 +4425,44 @@ function renderLightboxFloatingSetlist(opts) {
   }
 }
 
+function isLiveRoomLightboxMode() {
+  return document.body.dataset.view === 'live-room' || Boolean(_lbCurrentOpts && Array.isArray(_lbCurrentOpts.songs) && _lbCurrentOpts.songs.length);
+}
+
+function isSongLightboxOpen() {
+  const lb = $('#lightbox');
+  return Boolean(lb && !lb.hidden && !isLiveRoomLightboxMode());
+}
+
+function renderLightboxControls() {
+  const lb = $('#lightbox');
+  const actionsEl = $('#lbSongActions');
+  const tabBar = $('#lbTabBar');
+  const tabList = $('#lbTabList');
+  if (!lb) return;
+
+  const isLiveRoom = isLiveRoomLightboxMode();
+  if (actionsEl) {
+    actionsEl.hidden = isLiveRoom;
+  }
+  if (!tabBar || !tabList) return;
+
+  const showTabs = !isLiveRoom && !lb.hidden && songTabs.length > 0;
+  tabBar.hidden = !showTabs;
+  if (!showTabs) {
+    tabList.replaceChildren();
+    return;
+  }
+
+  tabList.replaceChildren(buildSongTabFragment());
+  const activeEl = tabList.querySelector('.songTab.active');
+  if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+    try {
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    } catch {}
+  }
+}
+
 function closeLightbox() {
   _lbImgTok++;
   revokeLightboxBlobUrl();
@@ -4401,6 +4472,7 @@ function closeLightbox() {
   if (_lbSetlistEl && _lbSetlistEl.parentNode) _lbSetlistEl.remove();
   _lbSetlistEl = null;
   _lbCurrentOpts = null;
+  renderLightboxControls();
 }
 
 function openLightbox(url, opts = null) {
@@ -4413,6 +4485,7 @@ function openLightbox(url, opts = null) {
   $('#lightbox').hidden = false;
   setLightboxImgSrc(cleanUrl);
   renderLightboxFloatingSetlist(opts);
+  renderLightboxControls();
 }
 
 $('#lbClose').onclick = closeLightbox;
@@ -4426,6 +4499,15 @@ if ($('#lbRetryBtn')) {
   };
 }
 $('#lbZoom').onclick = () => $('#lbBody').classList.toggle('zoom');
+if ($('#lbSearchBtn')) {
+  $('#lbSearchBtn').onclick = () => openQuickSongSwitcherModal('', { overLightbox: true });
+}
+if ($('#lbNewTabBtn')) {
+  $('#lbNewTabBtn').onclick = () => openQuickSongSwitcherModal('', { openInNewTab: true, overLightbox: true });
+}
+if ($('#lbTabAddBtn')) {
+  $('#lbTabAddBtn').onclick = () => openQuickSongSwitcherModal('', { openInNewTab: true, overLightbox: true });
+}
 
 let fs = LS.get(FSK, 1.65);
 const applyFs = () => document.documentElement.style.setProperty('--fs', fs + 'rem');
@@ -4442,9 +4524,11 @@ function setFocus(on) {
   document.body.classList.toggle('focus', on);
   $('#exitFocus').hidden = !on;
   if ($('#stageQuickSearchBtn')) $('#stageQuickSearchBtn').hidden = !on;
+  if ($('#stageNewTabBtn')) $('#stageNewTabBtn').hidden = !on;
   if (on) {
     scrollTo(0, 0);
     requestWakeLock();
+    if (typeof renderSongTabBar === 'function') renderSongTabBar();
   } else {
     requestAnimationFrame(() => {
       if (typeof setHH === 'function') setHH();
@@ -4507,6 +4591,12 @@ $('#speedBtn').onclick = () => {
 
 addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    const overLbModals = Array.from(document.querySelectorAll('.modal.is-over-lightbox'));
+    if (overLbModals.length) {
+      e.preventDefault();
+      overLbModals[overLbModals.length - 1].remove();
+      return;
+    }
     if ($('#lightbox') && !$('#lightbox').hidden) {
       e.preventDefault();
       closeLightbox();
@@ -8357,7 +8447,10 @@ function openQuickSongSwitcherModal(initialQuery = '', opts = {}) {
     ? '📑 เปิดแท็บเพลงใหม่ (เพลงเดิมไม่หาย)'
     : '🔍 ค้นหาและเปลี่ยนเพลงต่อไปทันที';
 
-  modal(modalTitle, (box, close) => {
+  const overLightbox = Boolean((opts && opts.overLightbox) || ($('#lightbox') && !$('#lightbox').hidden));
+
+  modal(modalTitle, (box, close, ov) => {
+    if (overLightbox && ov) ov.classList.add('is-over-lightbox');
     box.classList.add('quickSwitcherBox');
 
     const contextBanner = mk('div', 'qsContextBanner');
@@ -8762,6 +8855,7 @@ if ($('#hdrSearchBtn')) $('#hdrSearchBtn').onclick = () => openQuickSongSwitcher
 if ($('#quickNextSongBtn')) $('#quickNextSongBtn').onclick = () => openQuickSongSwitcherModal();
 if ($('#dockSearchBtn')) $('#dockSearchBtn').onclick = () => openQuickSongSwitcherModal();
 if ($('#stageQuickSearchBtn')) $('#stageQuickSearchBtn').onclick = () => openQuickSongSwitcherModal();
+if ($('#stageNewTabBtn')) $('#stageNewTabBtn').onclick = () => openQuickSongSwitcherModal('', { openInNewTab: true });
 if ($('#setlistSearchBtn')) $('#setlistSearchBtn').onclick = () => openQuickSongSwitcherModal();
 if ($('#setlistInfoTrigger')) $('#setlistInfoTrigger').onclick = () => openQuickSongSwitcherModal();
 if ($('#liveCueNextRow')) {

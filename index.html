@@ -25,7 +25,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700;800&display=swap" rel="stylesheet">
 
 <!-- App Stylesheet & Modular Feature Styles -->
-<link rel="stylesheet" href="app.css?v=2.8.2">
+<link rel="stylesheet" href="app.css?v=2.8.3">
 <link rel="stylesheet" href="components/setlist-picker/setlist-picker.css?v=2.8.2">
 <link rel="stylesheet" href="components/chord-parser/chord-text-viewer.css?v=2.8.2">
 <link rel="stylesheet" href="components/chord-parser/chord-dual-view.css?v=2.8.2">
@@ -67,9 +67,12 @@
 
 <!-- Floating Stage Mode Indicators -->
 <div class="focusTopBar">
-  <div id="wakeLockBadge" hidden>💡 จอเปิดค้าง</div>
-  <button id="stageQuickSearchBtn" class="small primary" hidden type="button">🔍 ค้นหาเพลงต่อไป</button>
-  <button id="exitFocus" hidden>✕ ออกจากโหมดเวที</button>
+  <div id="wakeLockBadge" hidden>💡 <span class="wakeLockText">จอเปิดค้าง</span></div>
+  <div class="focusTopActions">
+    <button id="stageQuickSearchBtn" class="small primary" hidden type="button" title="ค้นหาและเปิดเพลงใหม่ทันที">🔍 ค้นหาเพลง</button>
+    <button id="stageNewTabBtn" class="small secondary" hidden type="button" title="เปิดแท็บเพลงใหม่โดยไม่ปิดเพลงเดิม">＋ แท็บใหม่</button>
+    <button id="exitFocus" hidden type="button">✕ ออกเต็มจอ</button>
+  </div>
 </div>
 
 <div class="app">
@@ -470,8 +473,21 @@
 <!-- Image Lightbox Modal -->
 <div id="lightbox" hidden>
   <div class="lbBar">
-    <button id="lbZoom" class="small">🔍 ขยาย</button>
-    <button id="lbClose" class="small primary">✕ ปิด</button>
+    <div class="lbBarLeft" id="lbSongActions">
+      <button id="lbSearchBtn" type="button" class="small primary" title="ค้นหาและเปิดเพลงใหม่ทันที">🔍 ค้นหาเพลง</button>
+      <button id="lbNewTabBtn" type="button" class="small secondary" title="เปิดแท็บเพลงใหม่โดยไม่ปิดเพลงเดิม">＋ แท็บใหม่</button>
+    </div>
+    <div class="lbBarRight">
+      <button id="lbZoom" type="button" class="small">🔍 ขยาย</button>
+      <button id="lbClose" type="button" class="small primary">✕ ปิด</button>
+    </div>
+  </div>
+  <div id="lbTabBar" class="lbTabBar" role="tablist" aria-label="แท็บเพลงที่เปิดค้างไว้ในโหมดเต็มจอ" hidden>
+    <div id="lbTabList" class="songTabList"></div>
+    <button type="button" id="lbTabAddBtn" class="songTabAddBtn" title="เปิดแท็บใหม่เพื่อเตรียมเพลงถัดไปไว้รอ (เพลงเดิมไม่หาย)" aria-label="เพิ่มแท็บเพลงใหม่">
+      <span class="tabAddPlus">＋</span>
+      <span class="tabAddLabel">แท็บใหม่</span>
+    </button>
   </div>
   <div id="lbBody" class="lbBody">
     <div id="lbStatus" class="lbStatus" hidden>
@@ -502,6 +518,6 @@
 <script src="features/friends/friends.ui.js?v=2.8.2"></script>
 <script src="features/live-room/live-room.service.js?v=2.8.2"></script>
 <script src="features/live-room/live-room.ui.js?v=2.8.2"></script>
-<script src="app.js?v=2.8.2"></script>
+<script src="app.js?v=2.8.3"></script>
 </body>
 </html>

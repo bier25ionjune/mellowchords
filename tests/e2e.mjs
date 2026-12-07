@@ -1446,11 +1446,129 @@ async function run() {
       console.log('  PASS: Audit regression checks passed.');
     }
 
+    // -------------------------------------------------------------------------
+    // Test 19: Fullscreen (Stage Focus Mode + Image Lightbox) Search, New Tab & Tab Bar
+    // -------------------------------------------------------------------------
+    console.log('[Test 19] Fullscreen Focus Mode & Image Lightbox (Search, New Tab, Tab Switch, Z-Index, Escape)...');
+    {
+      const fsCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const fsPage = await fsCtx.newPage();
+      const fsErrs = [];
+      fsPage.on('pageerror', e => fsErrs.push(String(e)));
+      await fsPage.goto(url, { waitUntil: 'domcontentloaded' });
+      await fsPage.waitForSelector('#songbook', { timeout: 5000 });
+
+      const svg1 = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="100%" height="100%" fill="#111"/><text x="20" y="150" fill="#fff" font-size="24">IMG-SONG-1</text></svg>');
+      const svg2 = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="100%" height="100%" fill="#222"/><text x="20" y="150" fill="#fbbf24" font-size="24">IMG-SONG-2</text></svg>');
+
+      await fsPage.evaluate(({ img1, img2 }) => {
+        const seeded = [
+          { id: 'fs-img-1', title: 'เพลงภาพหนึ่ง', artist: 'Artist A', key: 'C', text: '', images: [img1] },
+          { id: 'fs-img-2', title: 'เพลงภาพสอง', artist: 'Artist B', key: 'G', text: '', images: [img2] },
+          { id: 'fs-txt-3', title: 'เพลงเนื้อล้วน', artist: 'Artist C', key: 'D', text: '[D]ทดสอบเนื้อล้วน [A]ไม่ใช้ภาพ', images: [] }
+        ];
+        saveBook(seeded);
+        renderSongbook();
+        openSong(seeded[0], 0);
+      }, { img1: svg1, img2: svg2 });
+
+      await fsPage.waitForSelector('#songView:not([hidden])', { timeout: 4000 });
+      await fsPage.click('#focusBtn');
+      await fsPage.waitForSelector('#stageNewTabBtn:visible', { timeout: 4000 });
+
+      // 19a) Verify Focus Mode top bar buttons + tab bar layout on narrow 390px phone (no overlap!)
+      const focusLayout = await fsPage.evaluate(() => {
+        const searchRect = document.querySelector('#stageQuickSearchBtn').getBoundingClientRect();
+        const newTabRect = document.querySelector('#stageNewTabBtn').getBoundingClientRect();
+        const exitRect = document.querySelector('#exitFocus').getBoundingClientRect();
+        const tabBarRect = document.querySelector('#songTabBar').getBoundingClientRect();
+        return {
+          focusOn: document.body.classList.contains('focus'),
+          tabBarVisible: !document.querySelector('#songTabBar').hidden,
+          sameRow: Math.abs(searchRect.top - exitRect.top) < 8 && Math.abs(newTabRect.top - exitRect.top) < 8,
+          noOverlap: Math.max(searchRect.bottom, newTabRect.bottom, exitRect.bottom) <= tabBarRect.top + 2,
+          inViewport: exitRect.right <= 392
+        };
+      });
+      assert(focusLayout.focusOn && focusLayout.tabBarVisible, `Focus Mode + tab bar should be active: ${JSON.stringify(focusLayout)}`);
+      assert(focusLayout.sameRow && focusLayout.noOverlap && focusLayout.inViewport, `Focus top bar wrapped or overlapped tab bar on 390px mobile: ${JSON.stringify(focusLayout)}`);
+
+      // 19b) Click #stageNewTabBtn -> opens Quick Switcher in New Tab mode -> add Song 2 in new tab while staying in Focus Mode
+      await fsPage.click('#stageNewTabBtn');
+      await fsPage.waitForSelector('.modal .quickSwitcherBox', { timeout: 4000 });
+      await fsPage.locator('.modal .qsItem:has-text("เพลงภาพสอง")').first().click();
+      await fsPage.waitForFunction(() => document.querySelector('#cTitle')?.textContent?.includes('เพลงภาพสอง'), undefined, { timeout: 4000 });
+      const afterFocusTab = await fsPage.evaluate(() => ({
+        focusStillOn: document.body.classList.contains('focus'),
+        tabCount: document.querySelectorAll('#songTabList .songTab').length
+      }));
+      assert(afterFocusTab.focusStillOn && afterFocusTab.tabCount === 2, `Expected 2 tabs while remaining in Focus Mode: ${JSON.stringify(afterFocusTab)}`);
+
+      // Exit focus mode, open Image Lightbox fullscreen, and verify search + new tab + tab switching inside #lightbox
+      await fsPage.click('#exitFocus');
+      await fsPage.waitForSelector('#openImgLightboxBtn:visible', { timeout: 4000 });
+      await fsPage.click('#openImgLightboxBtn');
+      await fsPage.waitForSelector('#lightbox:not([hidden])', { timeout: 4000 });
+
+      const lbInitial = await fsPage.evaluate(() => ({
+        searchVis: !document.querySelector('#lbSongActions').hidden,
+        tabBarVis: !document.querySelector('#lbTabBar').hidden,
+        lbTabCount: document.querySelectorAll('#lbTabList .songTab').length,
+        lbSrc: document.querySelector('#lbImg').src
+      }));
+      assert(lbInitial.searchVis && lbInitial.tabBarVis && lbInitial.lbTabCount === 2, `Lightbox controls/tabs missing: ${JSON.stringify(lbInitial)}`);
+      assert(lbInitial.lbSrc.includes('IMG-SONG-2'), `Expected lightbox to show IMG-SONG-2, got: ${lbInitial.lbSrc}`);
+
+      // 19c) Click #lbNewTabBtn -> modal renders ABOVE lightbox (z-index > 1200) -> Escape closes modal ONLY, keeping #lightbox open
+      await fsPage.click('#lbNewTabBtn');
+      await fsPage.waitForSelector('.modal.is-over-lightbox', { timeout: 4000 });
+      const modalLayer = await fsPage.evaluate(() => ({
+        modalZ: Number(getComputedStyle(document.querySelector('.modal.is-over-lightbox')).zIndex),
+        lbZ: Number(getComputedStyle(document.querySelector('#lightbox')).zIndex)
+      }));
+      assert(modalLayer.modalZ > modalLayer.lbZ, `Expected Quick Switcher z-index (${modalLayer.modalZ}) > lightbox (${modalLayer.lbZ})`);
+
+      await fsPage.keyboard.press('Escape');
+      const afterEsc = await fsPage.evaluate(() => ({
+        modalGone: !document.querySelector('.modal.is-over-lightbox'),
+        lbStillOpen: !document.querySelector('#lightbox').hidden
+      }));
+      assert(afterEsc.modalGone && afterEsc.lbStillOpen, `Escape should close modal first without closing lightbox: ${JSON.stringify(afterEsc)}`);
+
+      // 19d) Switch tab inside #lbTabList back to Song 1 -> #lightbox stays open and updates #lbImg to IMG-SONG-1
+      await fsPage.locator('#lbTabList .songTab:has-text("เพลงภาพหนึ่ง")').first().click();
+      await fsPage.waitForFunction(() => (document.querySelector('#lbImg')?.src || '').includes('IMG-SONG-1'), undefined, { timeout: 4000 });
+      const lbStillOpenAfterTab = await fsPage.evaluate(() => !document.querySelector('#lightbox').hidden);
+      assert(lbStillOpenAfterTab, 'Lightbox should remain open when switching to another image song tab');
+
+      // 19e) Search & open text-only song from #lbSearchBtn -> cleanly closes #lightbox and displays text chord sheet
+      await fsPage.click('#lbSearchBtn');
+      await fsPage.waitForSelector('.modal.is-over-lightbox', { timeout: 4000 });
+      await fsPage.locator('.modal .qsItem:has-text("เพลงเนื้อล้วน")').first().click();
+      await fsPage.waitForFunction(() => document.querySelector('#lightbox').hidden && document.querySelector('#cTitle')?.textContent?.includes('เพลงเนื้อล้วน'), undefined, { timeout: 4000 });
+
+      // 19f) Live Room lightbox mode hides personal song actions and tab bar
+      const lrLbCheck = await fsPage.evaluate((img1) => {
+        openLightbox(img1, { songs: [{ id: 'lr-1', title: 'LR Song', key: 'C' }], currentIndex: 0 });
+        const res = {
+          actionsHidden: document.querySelector('#lbSongActions').hidden,
+          tabBarHidden: document.querySelector('#lbTabBar').hidden
+        };
+        closeLightbox();
+        return res;
+      }, svg1);
+      assert(lrLbCheck.actionsHidden && lrLbCheck.tabBarHidden, `Live Room lightbox should hide personal song tabs/actions: ${JSON.stringify(lrLbCheck)}`);
+
+      assert(fsErrs.length === 0, `Fullscreen E2E page errors: ${fsErrs.join('; ')}`);
+      await fsCtx.close();
+      console.log('  PASS: Fullscreen Focus Mode & Image Lightbox Search, New Tab, Tab Switch & Z-Index verified.');
+    }
+
     assert(pageErrors.length === 0, `Page errors occurred: ${pageErrors.join('; ')}`);
     assert(consoleErrors.length === 0, `Console errors occurred: ${consoleErrors.join('; ')}`);
     assert(softFailures.length === 0, `Subtest failures: ${softFailures.join('; ')}`);
 
-    console.log('\n✅ ALL 18 E2E, RBAC, FRIENDS/GROUPS, SELF-HEALING LIVE ROOM, MIDI, IPAD STAGE, PRECISION CHORD PARSER & QA TESTS PASSED!');
+    console.log('\n✅ ALL 19 E2E, RBAC, FRIENDS/GROUPS, SELF-HEALING LIVE ROOM, MIDI, IPAD STAGE, PRECISION CHORD PARSER, FULLSCREEN TABS & QA TESTS PASSED!');
   } finally {
     await browser.close();
     server.close();
