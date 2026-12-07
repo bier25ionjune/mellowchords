@@ -1,0 +1,267 @@
+/* ==============================================================================
+ * Mellow Chords — Smart Song Suggest Dropdown Styles
+ * Touch-friendly, dark-stage high-contrast autocomplete dropdown
+ * ============================================================================== */
+
+.ssAnchor {
+  position: relative;
+}
+
+.ssDropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 5px);
+  z-index: 120;
+  background: rgba(18, 18, 22, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 13px;
+  padding: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.ssDropdown[hidden] {
+  display: none !important;
+}
+
+.ssHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  margin-bottom: 4px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #a1a1aa;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ssLoadingPill {
+  font-size: 0.7rem;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 999px;
+  padding: 1px 8px;
+  animation: ssPulse 1.1s ease-in-out infinite;
+  white-space: nowrap;
+}
+
+@keyframes ssPulse {
+  0%, 100% { opacity: 0.65; }
+  50% { opacity: 1; }
+}
+
+.ssClearAllBtn {
+  background: transparent;
+  border: none;
+  color: #a1a1aa;
+  font-size: 0.72rem;
+  padding: 2px 6px;
+  min-height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ssClearAllBtn:hover {
+  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ssRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 9px;
+  transition: background 0.12s ease;
+}
+
+.ssRow:hover,
+.ssRow.is-active {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.ssRow.is-active {
+  box-shadow: inset 2px 0 0 var(--accent, #f59e0b);
+}
+
+.ssItemBtn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 10px;
+  background: transparent;
+  border: none;
+  color: #f4f4f5;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ssItemLeft {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ssIcon {
+  flex-shrink: 0;
+  font-size: 0.95rem;
+  opacity: 0.9;
+}
+
+.ssTextWrap {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ssTitle {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #fafafa;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssArtist {
+  font-size: 0.76rem;
+  color: #a1a1aa;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssMark {
+  background: rgba(245, 158, 11, 0.28);
+  color: #fde68a;
+  border-radius: 3px;
+  padding: 0 1px;
+  font-weight: 700;
+}
+
+.ssItemRight {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.ssKeyBadge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  padding: 2px 6px;
+  line-height: 1.2;
+}
+
+.ssBadge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 8px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ssBadge.book {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.ssBadge.db {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.ssBadge.online,
+.ssBadge.catalog {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.26);
+}
+
+.ssBadge.hist {
+  background: rgba(255, 255, 255, 0.06);
+  color: #a1a1aa;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ssAuxBtn {
+  flex-shrink: 0;
+  min-width: 34px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  color: #a1a1aa;
+  font-size: 0.88rem;
+  cursor: pointer;
+  padding: 0 6px;
+}
+
+.ssAuxBtn:hover {
+  color: #fafafa;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ssLoadingEmpty {
+  padding: 12px 10px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: #a1a1aa;
+}
+
+/* Modal context tweaks */
+.quickSwitcherBox .searchWrap {
+  position: relative;
+}
+
+.quickSwitcherBox .ssDropdown {
+  max-height: 250px;
+  z-index: 160;
+}
+
+@media (max-width: 680px) {
+  .ssDropdown {
+    max-height: 50vh;
+  }
+  .ssItemBtn {
+    min-height: 46px;
+    padding: 8px 9px;
+  }
+  .ssBadge {
+    font-size: 0.67rem;
+    padding: 2px 6px;
+  }
+  .ssAuxBtn {
+    min-width: 40px;
+    min-height: 42px;
+  }
+}

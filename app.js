@@ -1817,7 +1817,15 @@ const loadBook = () => {
   const b = LS.get(BOOK, []);
   return Array.isArray(b) ? b : [];
 };
-const saveBook = b => LS.set(BOOK, b) || (toast('บันทึกไม่สำเร็จ (พื้นที่เต็มหรือถูกปิดใช้งาน)', true), false);
+const saveBook = b => {
+  const ok = LS.set(BOOK, b);
+  if (!ok) {
+    toast('บันทึกไม่สำเร็จ (พื้นที่เต็มหรือถูกปิดใช้งาน)', true);
+    return false;
+  }
+  if (typeof refreshSongSuggestIndex === 'function') refreshSongSuggestIndex();
+  return true;
+};
 
 let toastT;
 function toast(m, isErr = false) {
@@ -2335,14 +2343,89 @@ function recordSearchHistory(term) {
   const list = getSearchHistory().filter(x => x.toLowerCase() !== clean.toLowerCase());
   list.unshift(clean);
   LS.set(SEARCH_HISTORY_KEY, list.slice(0, 15));
+  if (typeof refreshSongSuggestIndex === 'function') refreshSongSuggestIndex();
+}
+
+let songSuggestService = null;
+let mainSuggestCtrl = null;
+
+function getSongSuggestService() {
+  if (!songSuggestService && window.MellowSongSuggestService) {
+    songSuggestService = window.MellowSongSuggestService.createService({
+      getBook: () => loadBook(),
+      getHistory: () => getSearchHistory(),
+      getSupabase: () => (typeof sb !== 'undefined' ? sb : null),
+      isCloudActive: () => (typeof cloudOn === 'function' ? cloudOn() : false),
+      extractChordtabsId: (url) => (typeof extractChordtabsId === 'function' ? extractChordtabsId(url) : '')
+    });
+  }
+  return songSuggestService;
+}
+
+function refreshSongSuggestIndex() {
+  if (songSuggestService) songSuggestService.refreshLocalIndex();
+}
+
+function buildSuggestSearchQuery(item) {
+  if (!item) return '';
+  const title = String(item.title || '').trim();
+  const artist = String(item.artist || '').trim();
+  if (artist && !title.toLowerCase().includes(artist.toLowerCase())) {
+    return `${title} ${artist}`;
+  }
+  return title;
+}
+
+async function openSuggestedDbItem(item, openOpts = {}) {
+  if (!item) return;
+  const meta = item.meta || {};
+  const dispName = item.artist && !item.title.toLowerCase().includes(item.artist.toLowerCase())
+    ? `${item.title} - ${item.artist}`
+    : item.title;
+  const isTabMode = !!(openOpts && (openOpts.newTab || openOpts.background));
+
+  const webCandidate = {
+    id: item.id,
+    title: item.title,
+    artist: item.artist || '',
+    key: item.key || meta.key || 'C',
+    text: '',
+    images: Array.isArray(meta.images) ? meta.images.slice() : (meta.image_url ? [meta.image_url] : []),
+    src: meta.src || meta.url || '',
+    url: meta.url || meta.src || '',
+    _ctSongId: meta.chordtabs_id || null,
+    source: 'db-cache',
+    isChordtabs: Boolean(meta.isChordtabs || meta.chordtabs_id),
+    domain: meta.domain || '⚡ แคชฐานข้อมูล'
+  };
+
+  toast(`⏳ กำลังเปิดคอร์ด “${dispName}”…`);
+  try {
+    const loaded = await loadRealWebChordResult(webCandidate, [webCandidate]);
+    if (!isTabMode) activeSetlistContext = null;
+    openSong(loaded, 0, isTabMode ? { ...openOpts, setlistContext: null } : {});
+    if (!openOpts || !openOpts.background) {
+      toast(isTabMode ? `📑 เปิดแท็บใหม่: “${dispName}” ✔` : `🎶 เปิดเพลง “${dispName}” เรียบร้อย ✔`);
+    }
+  } catch {
+    toast('การเชื่อมต่อไปยังเว็บต้นทางติดขัด กรุณาลองใหม่ครับ', true);
+  }
 }
 
 function hideSearchHistoryDropdown() {
+  if (mainSuggestCtrl) {
+    mainSuggestCtrl.hide();
+    return;
+  }
   const dd = $('#searchHistoryDropdown');
   if (dd) dd.hidden = true;
 }
 
 function renderSearchHistoryDropdown() {
+  if (mainSuggestCtrl) {
+    mainSuggestCtrl.refresh();
+    return;
+  }
   const dd = $('#searchHistoryDropdown');
   const qEl = $('#q');
   if (!dd || !qEl) return;
@@ -2419,17 +2502,67 @@ function renderSearchHistoryDropdown() {
   dd.hidden = false;
 }
 
-if ($('#q')) {
-  $('#q').addEventListener('focus', () => renderSearchHistoryDropdown());
-  $('#q').addEventListener('input', () => renderSearchHistoryDropdown());
+if ($('#q') && $('#searchHistoryDropdown') && window.MellowSongSuggestUI && getSongSuggestService()) {
+  mainSuggestCtrl = window.MellowSongSuggestUI.attach({
+    inputEl: $('#q'),
+    dropdownEl: $('#searchHistoryDropdown'),
+    containerEl: $('#searchForm'),
+    service: getSongSuggestService(),
+    limit: 9,
+    showEmptyHistory: true,
+    onSelect: (item) => {
+      if (!item) return;
+      if (item.source === 'book') {
+        const songId = item.meta && item.meta.songId;
+        const found = loadBook().find(s => (songId && s.id === songId) || s.title === item.title);
+        if (found) {
+          recordSearchHistory(found.title);
+          activeSetlistContext = null;
+          openSong(found, found.shift || 0);
+          return;
+        }
+      }
+      if (item.source === 'db') {
+        recordSearchHistory(item.title);
+        openSuggestedDbItem(item);
+        return;
+      }
+      const queryText = buildSuggestSearchQuery(item);
+      $('#q').value = queryText;
+      if ($('#clearSearchBtn')) $('#clearSearchBtn').hidden = !queryText;
+      recordSearchHistory(queryText);
+      clearTimeout(deb);
+      clearTimeout(onlineDeb);
+      doInstantLocalFilter();
+      runInAppOnlineSearch();
+    },
+    onFill: (filled) => {
+      if ($('#clearSearchBtn')) $('#clearSearchBtn').hidden = !filled;
+      clearTimeout(deb);
+      clearTimeout(onlineDeb);
+      doInstantLocalFilter();
+    },
+    onDeleteHistory: (term) => {
+      LS.set(SEARCH_HISTORY_KEY, getSearchHistory().filter(x => x !== term));
+    },
+    onClearHistory: () => {
+      LS.set(SEARCH_HISTORY_KEY, []);
+    }
+  });
+} else {
+  if ($('#q')) {
+    $('#q').addEventListener('focus', () => renderSearchHistoryDropdown());
+    $('#q').addEventListener('input', () => renderSearchHistoryDropdown());
+  }
+  document.addEventListener('click', e => {
+    const form = $('#searchForm');
+    if (form && !form.contains(e.target)) hideSearchHistoryDropdown();
+  });
 }
-document.addEventListener('click', e => {
-  const form = $('#searchForm');
-  if (form && !form.contains(e.target)) hideSearchHistoryDropdown();
-});
 
 $('#searchForm').onsubmit = e => {
   e.preventDefault();
+  clearTimeout(onlineDeb);
   recordSearchHistory($('#q') ? $('#q').value.trim() : '');
   hideSearchHistoryDropdown();
   runInAppOnlineSearch();
@@ -2516,9 +2649,10 @@ $('#q').oninput = () => {
   deb = setTimeout(doInstantLocalFilter, 120);
   const qVal = $('#q').value.trim();
   if (qVal.length >= 2) {
+    // Allow fast background song-suggest dropdown (~0-200ms) to respond first before heavy web scraping
     onlineDeb = setTimeout(() => {
       runInAppOnlineSearch();
-    }, 320);
+    }, 620);
   }
 };
 
@@ -5391,7 +5525,15 @@ const fromP = (r, old) => {
 function modal(title, build) {
   const ov = mk('div', 'modal'), box = mk('div', 'box'), bar = mk('div', 'row between');
   bar.style.marginBottom = '10px';
+  ov._onCloseCallbacks = [];
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
+    for (const cb of ov._onCloseCallbacks) {
+      try { cb(); } catch {}
+    }
+    ov._onCloseCallbacks.length = 0;
     if (ov.parentNode) ov.remove();
   };
   bar.append(mk('h2', null, title), btn('✕', close, 'small iconBtn mclose'));
@@ -8847,6 +8989,56 @@ function openQuickSongSwitcherModal(initialQuery = '', opts = {}) {
     };
 
     box.append(contextBanner, searchWrap, resultsContainer);
+
+    if (window.MellowSongSuggestUI && getSongSuggestService()) {
+      searchWrap.classList.add('ssAnchor');
+      const qsSuggestCtrl = window.MellowSongSuggestUI.attach({
+        inputEl: input,
+        containerEl: searchWrap,
+        service: getSongSuggestService(),
+        limit: 7,
+        showEmptyHistory: false,
+        onSelect: (item) => {
+          if (!item) return;
+          if (item.source === 'book') {
+            const songId = item.meta && item.meta.songId;
+            const found = loadBook().find(s => (songId && s.id === songId) || s.title === item.title);
+            if (found) {
+              recordSearchHistory(found.title);
+              if (!openInNewTab) activeSetlistContext = null;
+              close();
+              openSong(found, found.shift || 0, openInNewTab ? { newTab: true, setlistContext: null } : {});
+              toast(openInNewTab ? `📑 เปิดแท็บใหม่: “${found.title}” ✔` : `🎶 เปิดเพลง “${found.title}” เรียบร้อย ✔`);
+              return;
+            }
+          }
+          if (item.source === 'db') {
+            recordSearchHistory(item.title);
+            close();
+            openSuggestedDbItem(item, openInNewTab ? { newTab: true } : {});
+            return;
+          }
+          const queryText = buildSuggestSearchQuery(item);
+          input.value = queryText;
+          clearBtn.hidden = !queryText;
+          recordSearchHistory(queryText);
+          renderQsResults(queryText);
+        },
+        onFill: (filled) => {
+          clearBtn.hidden = !filled;
+          renderQsResults(filled);
+        }
+      });
+      if (ov && Array.isArray(ov._onCloseCallbacks)) {
+        ov._onCloseCallbacks.push(() => {
+          clearTimeout(qsWebDeb);
+          if (qsSuggestCtrl) qsSuggestCtrl.destroy();
+        });
+      }
+    } else if (ov && Array.isArray(ov._onCloseCallbacks)) {
+      ov._onCloseCallbacks.push(() => clearTimeout(qsWebDeb));
+    }
+
     renderQsResults(initialQuery);
     setTimeout(() => input.focus(), 80);
   });
@@ -9302,14 +9494,15 @@ if (window.MellowFriendsService && window.MellowFriendsUI) {
 
 function openLiveRoomSongPicker({ room, existingSongs = [], onAddSong }) {
   const existingIds = new Set((existingSongs || []).map(s => s.id));
-  modal('➕ เพิ่มเพลงเข้าเซ็ตในห้อง Live Room', (box, close) => {
-    const searchForm = mk('form', 'row');
+  modal('➕ เพิ่มเพลงเข้าเซ็ตในห้อง Live Room', (box, close, ov) => {
+    const searchForm = mk('form', 'row ssAnchor');
     searchForm.style.gap = '8px';
     searchForm.style.marginBottom = '10px';
 
     const searchInp = mk('input', 'grow');
     searchInp.id = 'lrPickerSearchInput';
     searchInp.type = 'search';
+    searchInp.autocomplete = 'off';
     searchInp.placeholder = 'ค้นชื่อเพลง / ศิลปินในคลัง หรือกดค้นออนไลน์...';
 
     const onlineBtn = btn('🌐 ค้นออนไลน์', () => runOnlineSearch(), 'secondary small');
@@ -9539,6 +9732,38 @@ function openLiveRoomSongPicker({ room, existingSongs = [], onAddSong }) {
     footer.append(btn('เสร็จสิ้น', close, 'ghost'));
 
     box.append(searchForm, statusEl, listEl, footer);
+
+    if (window.MellowSongSuggestUI && getSongSuggestService()) {
+      const lrSuggestCtrl = window.MellowSongSuggestUI.attach({
+        inputEl: searchInp,
+        containerEl: searchForm,
+        service: getSongSuggestService(),
+        limit: 7,
+        showEmptyHistory: false,
+        onSelect: (item) => {
+          if (!item) return;
+          if (item.source === 'book') {
+            searchInp.value = item.title;
+            renderLocalList(item.title);
+            return;
+          }
+          const queryText = buildSuggestSearchQuery(item);
+          searchInp.value = queryText;
+          recordSearchHistory(queryText);
+          renderLocalList(queryText);
+          runOnlineSearch();
+        },
+        onFill: (filled) => {
+          renderLocalList(filled);
+        }
+      });
+      if (ov && Array.isArray(ov._onCloseCallbacks)) {
+        ov._onCloseCallbacks.push(() => {
+          if (lrSuggestCtrl) lrSuggestCtrl.destroy();
+        });
+      }
+    }
+
     renderLocalList('');
   });
 }
@@ -10008,6 +10233,8 @@ if (navigator.storage && navigator.storage.persist) {
 window.addEventListener('online', () => {
   toast('⚡ ออนไลน์แล้ว');
   syncAll();
+  const sSvc = getSongSuggestService();
+  if (sSvc) sSvc.warmupCloudIndex();
 });
 window.addEventListener('offline', () => {
   toast('⚡ โหมดออฟไลน์ (เปิดคอร์ดในเครื่องได้ตามปกติ 100%)');
@@ -10028,6 +10255,11 @@ registerPWA();
 checkVersionNotice();
 
 Promise.resolve(authReadyPromise).then(() => {
+  const sSvc = getSongSuggestService();
+  if (sSvc) {
+    sSvc.refreshLocalIndex();
+    setTimeout(() => sSvc.warmupCloudIndex(), 600);
+  }
   if (isCloudDeepLink) {
     route();
   }

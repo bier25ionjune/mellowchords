@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'mellowchords-v34';
+const CACHE_NAME = 'mellowchords-v35';
 const IMG_CACHE_NAME = 'mellowchords-imgs-v1';
 const MAX_IMG_CACHE = 250;
 const LOCAL_STATIC_ASSETS = [
@@ -26,6 +26,10 @@ const LOCAL_STATIC_ASSETS = [
   './features/live-room/live-room.css',
   './features/live-room/live-room.service.js',
   './features/live-room/live-room.ui.js',
+  './features/search-suggest/song-suggest.css',
+  './features/search-suggest/song-suggest.catalog.js',
+  './features/search-suggest/song-suggest.service.js',
+  './features/search-suggest/song-suggest.ui.js',
   './manifest.webmanifest',
   './icon.svg',
   './icon-192.png',
@@ -154,6 +158,7 @@ self.addEventListener('fetch', event => {
     url.hostname.includes('allorigins') ||
     url.hostname.includes('corsproxy') ||
     url.hostname.includes('chordtabs.in.th') ||
+    url.hostname.includes('itunes.apple.com') ||
     url.hostname.includes('yahoo.com') ||
     url.hostname.includes('duckduckgo.com')
   ) {
