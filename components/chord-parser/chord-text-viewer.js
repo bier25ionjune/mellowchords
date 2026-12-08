@@ -170,11 +170,23 @@
    */
   function normalizeThaiChordProPlacement(text) {
     if (!text) return '';
-    // Snap [Chord] placed immediately after a Thai leading vowel (เ แ โ ใ ไ) before its base consonant
-    return String(text).replace(
+    let out = String(text);
+    // 1) Snap [Chord] placed before a Thai combining vowel/tone mark: ร[G]ัก -> [G]รัก, เมื[Em]่อง -> [Em]เมื่อง
+    out = out.replace(
+      /([\u0E40-\u0E44]?[\u0E01-\u0E2E][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*)(\[[^\[\]\r\n]+\])([\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])/g,
+      '$2$1$3'
+    );
+    // 2) Snap [Chord] placed immediately after a Thai leading vowel (เ แ โ ใ ไ): เ[C]ธอ -> [C]เธอ
+    out = out.replace(
       /([\u0E40-\u0E44])(\[[^\[\]\r\n]+\])([\u0E01-\u0E2E])/g,
       '$2$1$3'
     );
+    // 3) Snap [Chord] splitting a leading ห-cluster: ห[G]มด -> [G]หมด
+    out = out.replace(
+      /([\u0E40-\u0E44]?[ห])(\[[^\[\]\r\n]+\])([งนมยรลว])/g,
+      '$2$1$3'
+    );
+    return out;
   }
 
   /**

@@ -14,26 +14,41 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 };
 
-const BASE_VISION_PROMPT = `You are an expert Thai music transcriber and OCR specialist.
-Your task is to convert the provided chord sheet image into accurate JSON containing the original key and lyrics in ChordPro format.
+const BASE_VISION_PROMPT = `You are an expert Thai music transcriber and visual chord-sheet alignment specialist.
+Your task is to transcribe the provided Thai chord sheet image with PINPOINT horizontal alignment so every chord sits directly above the exact Thai syllable it belongs to.
 
-STRICT RULES:
-1. Inline Horizontal Alignment (CRITICAL): Look at the exact horizontal X-position of EVERY chord sitting above a lyric line, and insert \`[Chord]\` IMMEDIATELY BEFORE the exact Thai syllable/word directly underneath it.
-   - NEVER collect or dump multiple chords at the end of a lyric line (WRONG: \`[Em]โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ[Bm] [G] [A]\`).
-   - CORRECT: \`[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว [G]เมืองนี้ไม่เหงาอีกต่อไป [A]แค่วันนี้ฉันมีเธอ\`
-   - If a chord sits above a Thai word with a leading vowel (เ แ โ ใ ไ), place \`[Chord]\` before the leading vowel, e.g. \`[G]เธอ\`, \`[Em]เหมือน\`.
-   - Do NOT put an extra space between \`[Chord]\` and the Thai word unless there is a clear pause.
-2. Instrumental sections: For Intro, Instru, Solo, Interlude, or Outro, keep chords in brackets separated by bar lines, e.g., \`[| D | D | G | G |]\`
-3. Sections & Repeat Markers: Preserve section headers using \`{comment: Intro}\`, \`{comment: Instru}\`, \`{comment: Verse}\`, \`{comment: Chorus}\`, \`{comment: Outro}\`, and keep repeat markers like \`*\`, \`**\`, \`(*)\`, \`(**,*)\`.
-4. Accuracy: Pay close attention to similar-looking characters in chord sheets:
-   - Distinguish \`m\` vs \`M\` (minor vs major), \`#\` vs \`b\`, \`7\` vs \`1\`, \`B\` vs \`8\`, \`F#m\` vs \`F#rn\`.
-   - Transcribe EVERY single lyric line and EVERY chord visible in the image without skipping lines or inventing chords.
-5. Output ONLY valid JSON in this exact schema:
+ALIGNMENT METHOD (CRITICAL — FOLLOW STEP BY STEP):
+1. Drop a vertical plumb line straight down from the LEFT edge of EVERY chord symbol to the lyric line immediately underneath it.
+   - Faint vertical guide lines (if visible in the image) mark equal 5% horizontal columns (0.05, 0.10, ..., 0.95) — use them as a vertical ruler to trace straight down without drifting left or right.
+2. For EVERY lyric line, output it in the \`lines\` array with:
+   - \`type\`: "section" | "instrumental" | "lyric" | "blank"
+   - \`text\`: the clean, uninterrupted Thai lyric text (WITHOUT any \`[Chord]\` brackets), OR the section name (e.g. "Intro", "Chorus"), OR instrumental bar progression (e.g. "| D | D | G | G |").
+   - \`chords\` (for lyric lines): an array ordered LEFT-TO-RIGHT where each item is:
+     \`{ "chord": "Bm", "above": "ดั่ง", "pos": 0.24 }\`
+     * \`chord\`: exact chord symbol (distinguish \`m\` vs \`M\`, \`#\` vs \`b\`, \`7\` vs \`1\`, \`B\` vs \`8\`, \`F#m\` vs \`F#rn\`).
+     * \`above\`: the EXACT 1-2 Thai syllables (starting from the leading vowel เ แ โ ใ ไ if any) directly underneath the LEFT edge of the chord. Use \`""\` ONLY if the chord sits visually to the right of the last lyric word.
+     * \`pos\`: horizontal fraction \`0.00\` to \`1.00\` of where the chord sits relative to the lyric line width (\`0.00\` = start of lyric, \`0.50\` = middle, \`1.00\` = end, \`1.05\` = past end of lyric).
+3. NEVER collect or dump multiple chords at the end of a lyric line unless they literally appear past the right end of the lyric in the image.
+   - WRONG: putting \`[Bm] [G] [A]\` at the end of \`โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ\`
+   - CORRECT: \`above: "โอ้"\` (pos 0.00), \`above: "ดั่ง"\` (pos 0.20), \`above: "เมือง"\` (pos 0.48), \`above: "แค่"\` (pos 0.78).
+4. Thai Vowel Rule: If a chord sits above a syllable with a leading vowel (เ แ โ ใ ไ), \`above\` MUST start with that leading vowel (e.g. \`"เธอ"\`, \`"เหมือน"\`, \`"เวลา"\`).
+5. Instrumental & Sections: For Intro, Instru, Solo, Interlude, or Outro chord progressions, use \`type: "instrumental"\` with \`text: "| D | D | G | G |"\`. Preserve repeat markers like \`*\`, \`**\`, \`(*)\`, \`(**,*)\`.
+6. Completeness: Transcribe EVERY single lyric line and EVERY chord visible in the image without skipping lines or inventing chords.
+7. Output ONLY valid JSON in this exact schema:
 {
   "title": "string",
   "artist": "string",
   "original_key": "string (e.g. C, Gm, F#, D)",
-  "chordpro_content": "string (multiline ChordPro text)"
+  "lines": [
+    { "type": "section", "text": "Intro" },
+    { "type": "instrumental", "text": "| D | D | G | G |" },
+    { "type": "lyric", "text": "โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ", "chords": [
+      { "chord": "Em", "above": "โอ้", "pos": 0.00 },
+      { "chord": "Bm", "above": "ดั่ง", "pos": 0.20 },
+      { "chord": "G", "above": "เมือง", "pos": 0.48 },
+      { "chord": "A", "above": "แค่", "pos": 0.78 }
+    ] }
+  ]
 }
 
 {{DYNAMIC_LEARNED_RULES_AND_EXAMPLES_FROM_DB}}`;
@@ -125,19 +140,19 @@ async function callGeminiVision(
   let lastError: Error | null = null;
 
   for (const model of modelsToTry) {
-    const thinkingModes = model.includes('2.5') ? [false, true] : [false];
+    const thinkingModes = model.includes('2.5') ? [true, false] : [false];
     for (const withThinking of thinkingModes) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
           const genConfig: Record<string, unknown> = {
-            temperature: 0.1,
-            maxOutputTokens: 8192,
+            temperature: 0.05,
+            maxOutputTokens: 16384,
             responseMimeType: 'application/json'
           };
 
           if (model.includes('2.5')) {
-            genConfig.thinkingConfig = { thinkingBudget: withThinking ? 512 : 0 };
+            genConfig.thinkingConfig = { thinkingBudget: withThinking ? 2048 : 0 };
           }
 
           const res = await fetchWithTimeout(endpoint, {
@@ -158,14 +173,14 @@ async function callGeminiVision(
                       }
                     },
                     {
-                      text: 'Transcribe this Thai chord sheet image into the exact ChordPro JSON schema.'
+                      text: 'Transcribe this Thai chord sheet image with pinpoint chord-over-syllable alignment using the exact structured JSON schema.'
                     }
                   ]
                 }
               ],
               generationConfig: genConfig
             })
-          }, 45000);
+          }, 65000);
 
           if (res.ok) {
             const data = await res.json();
@@ -548,11 +563,17 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const payload = {
+    const structuredLines = Array.isArray(parsed.lines) ? parsed.lines : null;
+    const builtFromLines = structuredLines && structuredLines.length > 0
+      ? buildChordProFromStructuredLines(structuredLines)
+      : '';
+    const finalChordPro = builtFromLines || String(parsed.chordpro_content || '');
+
+    const payload: Record<string, unknown> = {
       title: String(parsed.title || ''),
       artist: String(parsed.artist || ''),
       original_key: String(parsed.original_key || ''),
-      chordpro_content: String(parsed.chordpro_content || ''),
+      chordpro_content: finalChordPro,
       source_domain: sourceDomain,
       provider,
       memory_applied: {
@@ -560,6 +581,9 @@ Deno.serve(async (req: Request) => {
         examples_count: Math.min(3, dbExamples.length)
       }
     };
+    if (structuredLines && structuredLines.length > 0) {
+      payload.lines = structuredLines;
+    }
 
     return new Response(
       JSON.stringify({
@@ -577,3 +601,162 @@ Deno.serve(async (req: Request) => {
     });
   }
 });
+
+const EDGE_THAI_COMBINING_RE = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/;
+const EDGE_THAI_LEADING_RE = /[\u0E40-\u0E44]/;
+const EDGE_THAI_CONSONANT_RE = /[\u0E01-\u0E2E]/;
+const EDGE_THAI_TRAILING_RE = /[\u0E30\u0E32\u0E33\u0E45\u0E46]/;
+const EDGE_THAI_CLUSTER_RE = /^(?:กร|กล|กว|ขร|ขล|ขว|คร|คล|คว|ตร|ปร|ปล|พร|พล|ผร|ผล|ทร|ศร|สร|หง|หน|หม|หย|หร|หล|หว|อย)/;
+
+function edgeCountVisualChars(str: string): number {
+  let count = 0;
+  for (let i = 0; i < str.length; i++) {
+    if (!EDGE_THAI_COMBINING_RE.test(str[i])) count++;
+  }
+  return count;
+}
+
+function edgeNormalizeThaiChords(text: string): string {
+  return String(text || '')
+    .replace(/([\u0E40-\u0E44]?[\u0E01-\u0E2E][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*)(\[[^\[\]\r\n]+\])([\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])/g, '$2$1$3')
+    .replace(/([\u0E40-\u0E44])(\[[^\[\]\r\n]+\])([\u0E01-\u0E2E])/g, '$2$1$3')
+    .replace(/([\u0E40-\u0E44]?[ห])(\[[^\[\]\r\n]+\])([งนมยรลว])/g, '$2$1$3');
+}
+
+function edgeVisualColToIdx(str: string, targetCol: number): number {
+  if (!str || targetCol <= 0) return 0;
+  let col = 0;
+  let idx = 0;
+  while (idx < str.length && col < targetCol) {
+    idx++;
+    while (idx < str.length && EDGE_THAI_COMBINING_RE.test(str[idx])) idx++;
+    col++;
+  }
+  return idx;
+}
+
+function edgeSnapThaiIdx(str: string, rawIdx: number): number {
+  const len = str.length;
+  if (rawIdx <= 0) return 0;
+  if (rawIdx >= len) return len;
+  let idx = rawIdx;
+  while (idx > 0 && EDGE_THAI_COMBINING_RE.test(str[idx])) idx--;
+  if (str[idx] === ' ' && idx + 1 < len && str[idx + 1] !== ' ' && (idx === 0 || str[idx - 1] !== ' ')) {
+    idx++;
+  }
+  if (idx > 0 && EDGE_THAI_LEADING_RE.test(str[idx - 1]) && EDGE_THAI_CONSONANT_RE.test(str[idx] || '')) {
+    idx--;
+  }
+  if (idx > 0 && EDGE_THAI_CLUSTER_RE.test(str.slice(idx - 1, idx + 1))) {
+    idx--;
+    if (idx > 0 && EDGE_THAI_LEADING_RE.test(str[idx - 1])) idx--;
+  }
+  if (EDGE_THAI_TRAILING_RE.test(str[idx]) && idx > 0) {
+    idx--;
+    while (idx > 0 && EDGE_THAI_COMBINING_RE.test(str[idx])) idx--;
+    if (idx > 0 && EDGE_THAI_LEADING_RE.test(str[idx - 1])) idx--;
+  }
+  return idx;
+}
+
+function buildChordProFromStructuredLines(lines: unknown[]): string {
+  const out: string[] = [];
+  for (const rawItem of lines) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const item = rawItem as Record<string, unknown>;
+    const type = String(item.type || 'lyric').trim().toLowerCase();
+    const rawText = String(item.text || '').replace(/\r/g, '');
+    const chordsArr = Array.isArray(item.chords) ? item.chords : [];
+
+    if (type === 'blank' || (!rawText.trim() && chordsArr.length === 0)) {
+      out.push('');
+      continue;
+    }
+    if (type === 'section') {
+      const label = rawText.replace(/^[\[\(\{\s]+|[\]\)\}\s:]+$/g, '').trim();
+      if (label) out.push(`{comment: ${label}}`);
+      continue;
+    }
+    if (type === 'instrumental') {
+      const t = rawText.trim();
+      if (/^\[.*\]$/.test(t)) out.push(t);
+      else if (t) out.push(`[${t}]`);
+      else if (chordsArr.length > 0) {
+        const list = chordsArr.map((c: any) => String(typeof c === 'string' ? c : c?.chord || '').trim()).filter(Boolean);
+        if (list.length) out.push(`[| ${list.join(' | ')} |]`);
+      }
+      continue;
+    }
+
+    const lyric = rawText.replace(/\s+$/, '');
+    if (chordsArr.length === 0) {
+      out.push(edgeNormalizeThaiChords(lyric));
+      continue;
+    }
+
+    const vLen = edgeCountVisualChars(lyric);
+    const placements: Array<{ chord: string; strIdx: number; trailing: boolean }> = [];
+    let minIdx = 0;
+
+    for (const cItem of chordsArr) {
+      const chObj = typeof cItem === 'object' && cItem ? (cItem as Record<string, unknown>) : null;
+      const chord = String(typeof cItem === 'string' ? cItem : chObj?.chord || '').trim();
+      if (!chord) continue;
+      const pos = typeof chObj?.pos === 'number' && Number.isFinite(chObj.pos) ? chObj.pos : null;
+      const anchor = String(chObj?.above || chObj?.syllable || '').trim();
+
+      if ((pos !== null && pos >= 1.02) || (!anchor && pos !== null && pos >= 0.96)) {
+        placements.push({ chord, strIdx: lyric.length, trailing: true });
+        continue;
+      }
+
+      const expectedCol = pos !== null ? Math.max(0, Math.min(vLen, Math.round(pos * vLen))) : -1;
+      let matchedIdx = -1;
+
+      if (anchor) {
+        const cands: number[] = [];
+        let from = minIdx;
+        while (from <= lyric.length - anchor.length) {
+          const found = lyric.indexOf(anchor, from);
+          if (found === -1) break;
+          cands.push(found);
+          from = found + 1;
+        }
+        if (cands.length > 0) {
+          if (expectedCol >= 0) {
+            let best = cands[0];
+            let bestD = Infinity;
+            for (const c of cands) {
+              const d = Math.abs(edgeCountVisualChars(lyric.slice(0, c)) - expectedCol);
+              if (d < bestD) { bestD = d; best = c; }
+            }
+            if (bestD <= Math.max(8, Math.round(vLen * 0.4))) matchedIdx = best;
+          } else {
+            matchedIdx = cands[0];
+          }
+        }
+      }
+
+      if (matchedIdx < 0) {
+        matchedIdx = expectedCol >= 0 ? edgeVisualColToIdx(lyric, expectedCol) : minIdx;
+      }
+      let snapped = edgeSnapThaiIdx(lyric, matchedIdx);
+      if (snapped < minIdx) snapped = Math.min(lyric.length, minIdx);
+      placements.push({ chord, strIdx: snapped, trailing: false });
+      minIdx = snapped;
+    }
+
+    let built = lyric;
+    let trailing = '';
+    for (let k = placements.length - 1; k >= 0; k--) {
+      const p = placements[k];
+      if (p.trailing || p.strIdx >= lyric.length) {
+        trailing = ` [${p.chord}]${trailing}`;
+      } else {
+        built = `${built.slice(0, p.strIdx)}[${p.chord}]${built.slice(p.strIdx)}`;
+      }
+    }
+    out.push(edgeNormalizeThaiChords((built + trailing).replace(/\s+$/, '')));
+  }
+  return out.join('\n').trim();
+}

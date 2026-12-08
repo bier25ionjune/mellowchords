@@ -49,28 +49,43 @@
   // Non-chord punctuation tokens commonly seen on chord lines (bar lines, repeat markers)
   const CHORD_LINE_DECOR_RE = /^[\|\[\]\(\)\/\\\-–—•·.,:;*~xX0-9]+$/;
 
-  // Exact Vision AI System Prompt Template
+  // Exact Vision AI System Prompt Template (Structured Anchor + Plumb-Line Alignment)
   const VISION_SYSTEM_PROMPT_TEMPLATE = [
-    'You are an expert Thai music transcriber and OCR specialist.',
-    'Your task is to convert the provided chord sheet image into accurate JSON containing the original key and lyrics in ChordPro format.',
+    'You are an expert Thai music transcriber and visual chord-sheet alignment specialist.',
+    'Your task is to transcribe the provided Thai chord sheet image with PINPOINT horizontal alignment so every chord sits directly above the exact Thai syllable it belongs to.',
     '',
-    'STRICT RULES:',
-    '1. Inline Horizontal Alignment (CRITICAL): Look at the exact horizontal X-position of EVERY chord sitting above a lyric line, and insert `[Chord]` IMMEDIATELY BEFORE the exact Thai syllable/word directly underneath it.',
-    '   - NEVER collect or dump multiple chords at the end of a lyric line (WRONG: `[Em]โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ[Bm] [G] [A]`).',
-    '   - CORRECT: `[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว [G]เมืองนี้ไม่เหงาอีกต่อไป [A]แค่วันนี้ฉันมีเธอ`',
-    '   - If a chord sits above a Thai word with a leading vowel (เ แ โ ใ ไ), place `[Chord]` before the leading vowel, e.g. `[G]เธอ`, `[Em]เหมือน`.',
-    '   - Do NOT put an extra space between `[Chord]` and the Thai word unless there is a clear pause.',
-    '2. Instrumental sections: For Intro, Instru, Solo, Interlude, or Outro, keep chords in brackets separated by bar lines, e.g., `[| D | D | G | G |]`',
-    '3. Sections & Repeat Markers: Preserve section headers using `{comment: Intro}`, `{comment: Instru}`, `{comment: Verse}`, `{comment: Chorus}`, `{comment: Outro}`, and keep repeat markers like `*`, `**`, `(*)`, `(**,*)`.',
-    '4. Accuracy: Pay close attention to similar-looking characters in chord sheets:',
-    '   - Distinguish `m` vs `M` (minor vs major), `#` vs `b`, `7` vs `1`, `B` vs `8`, `F#m` vs `F#rn`.',
-    '   - Transcribe EVERY single lyric line and EVERY chord visible in the image without skipping lines or inventing chords.',
-    '5. Output ONLY valid JSON in this exact schema:',
+    'ALIGNMENT METHOD (CRITICAL — FOLLOW STEP BY STEP):',
+    '1. Drop a vertical plumb line straight down from the LEFT edge of EVERY chord symbol to the lyric line immediately underneath it.',
+    '   - Faint vertical guide lines (if visible in the image) mark equal 5% horizontal columns (0.05, 0.10, ..., 0.95) — use them as a vertical ruler to trace straight down without drifting left or right.',
+    '2. For EVERY lyric line, output it in the `lines` array with:',
+    '   - `type`: "section" | "instrumental" | "lyric" | "blank"',
+    '   - `text`: the clean, uninterrupted Thai lyric text (WITHOUT any `[Chord]` brackets), OR the section name (e.g. "Intro", "Chorus"), OR instrumental bar progression (e.g. "| D | D | G | G |").',
+    '   - `chords` (for lyric lines): an array ordered LEFT-TO-RIGHT where each item is:',
+    '     `{ "chord": "Bm", "above": "ดั่ง", "pos": 0.24 }`',
+    '     * `chord`: exact chord symbol (distinguish `m` vs `M`, `#` vs `b`, `7` vs `1`, `B` vs `8`, `F#m` vs `F#rn`).',
+    '     * `above`: the EXACT 1-2 Thai syllables (starting from the leading vowel เ แ โ ใ ไ if any) directly underneath the LEFT edge of the chord. Use `""` ONLY if the chord sits visually to the right of the last lyric word.',
+    '     * `pos`: horizontal fraction `0.00` to `1.00` of where the chord sits relative to the lyric line width (`0.00` = start of lyric, `0.50` = middle, `1.00` = end, `1.05` = past end of lyric).',
+    '3. NEVER collect or dump multiple chords at the end of a lyric line unless they literally appear past the right end of the lyric in the image.',
+    '   - WRONG: putting `[Bm] [G] [A]` at the end of `โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ`',
+    '   - CORRECT: `above: "โอ้"` (pos 0.00), `above: "ดั่ง"` (pos 0.20), `above: "เมือง"` (pos 0.48), `above: "แค่"` (pos 0.78).',
+    '4. Thai Vowel Rule: If a chord sits above a syllable with a leading vowel (เ แ โ ใ ไ), `above` MUST start with that leading vowel (e.g. `"เธอ"`, `"เหมือน"`, `"เวลา"`).',
+    '5. Instrumental & Sections: For Intro, Instru, Solo, Interlude, or Outro chord progressions, use `type: "instrumental"` with `text: "| D | D | G | G |"`. Preserve repeat markers like `*`, `**`, `(*)`, `(**,*)`.',
+    '6. Completeness: Transcribe EVERY single lyric line and EVERY chord visible in the image without skipping lines or inventing chords.',
+    '7. Output ONLY valid JSON in this exact schema:',
     '{',
     '  "title": "string",',
     '  "artist": "string",',
     '  "original_key": "string (e.g. C, Gm, F#, D)",',
-    '  "chordpro_content": "string (multiline ChordPro text)"',
+    '  "lines": [',
+    '    { "type": "section", "text": "Intro" },',
+    '    { "type": "instrumental", "text": "| D | D | G | G |" },',
+    '    { "type": "lyric", "text": "โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ", "chords": [',
+    '      { "chord": "Em", "above": "โอ้", "pos": 0.00 },',
+    '      { "chord": "Bm", "above": "ดั่ง", "pos": 0.20 },',
+    '      { "chord": "G", "above": "เมือง", "pos": 0.48 },',
+    '      { "chord": "A", "above": "แค่", "pos": 0.78 }',
+    '    ] }',
+    '  ]',
     '}',
     '',
     '{{DYNAMIC_LEARNED_RULES_AND_EXAMPLES_FROM_DB}}'
@@ -380,6 +395,23 @@
    * 3) Line Classification & Thai Visual Width Helpers
    * ============================================================================ */
 
+  const THAI_LEADING_VOWEL_RE = /[\u0E40-\u0E44]/;
+  const THAI_CONSONANT_RE = /[\u0E01-\u0E2E]/;
+  const THAI_TRAILING_VOWEL_RE = /[\u0E30\u0E32\u0E33\u0E45\u0E46]/;
+  const THAI_TRUE_CLUSTER_RE = /^(?:กร|กล|กว|ขร|ขล|ขว|คร|คล|คว|ตร|ปร|ปล|พร|พล|ผร|ผล|ทร|ศร|สร|หง|หน|หม|หย|หร|หล|หว|อย)/;
+  let cachedThaiWordSegmenter = null;
+  function getThaiWordSegmenter() {
+    if (cachedThaiWordSegmenter !== null) return cachedThaiWordSegmenter || null;
+    try {
+      if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+        cachedThaiWordSegmenter = new Intl.Segmenter('th', { granularity: 'word' });
+        return cachedThaiWordSegmenter;
+      }
+    } catch (_e) {}
+    cachedThaiWordSegmenter = false;
+    return null;
+  }
+
   function countVisualChars(str) {
     if (!str) return 0;
     let count = 0;
@@ -387,6 +419,164 @@
       if (!THAI_COMBINING_RE.test(str[i])) count++;
     }
     return count;
+  }
+
+  /**
+   * Computes sorted string indices of valid syllable/word starts in a Thai/mixed lyric line.
+   * Combines Intl.Segmenter('th', word) with Thai orthographic syllable-start rules so
+   * multi-syllable words (e.g. "เวลา" -> เ|ล, "เคลื่อนไหว" -> เ|ไ) also expose internal syllable starts,
+   * while never splitting leading vowels, combining marks, trailing vowels, or consonant clusters.
+   */
+  function getThaiSyllableStarts(str) {
+    if (!str) return [0];
+    const startSet = new Set([0]);
+    const len = str.length;
+
+    // 1) Thai word boundaries from Intl.Segmenter (when available)
+    const seg = getThaiWordSegmenter();
+    if (seg) {
+      try {
+        for (const part of seg.segment(str)) {
+          if (part && part.segment && /\S/.test(part.segment)) {
+            startSet.add(part.index);
+          }
+        }
+      } catch (_e) {}
+    }
+
+    // 2) Orthographic Thai syllable starts & English/numeric word starts
+    for (let i = 0; i < len; i++) {
+      const ch = str[i];
+      if (/\s/.test(ch)) {
+        if (i + 1 < len && !/\s/.test(str[i + 1])) {
+          startSet.add(i + 1);
+        }
+        continue;
+      }
+      if (THAI_COMBINING_RE.test(ch) || THAI_TRAILING_VOWEL_RE.test(ch)) {
+        continue;
+      }
+      // Thai leading vowels (เ แ โ ใ ไ) always start a syllable
+      if (THAI_LEADING_VOWEL_RE.test(ch)) {
+        startSet.add(i);
+        continue;
+      }
+      // Thai consonant starting a syllable (not immediately after a leading vowel or cluster lead)
+      if (THAI_CONSONANT_RE.test(ch)) {
+        const prev = i > 0 ? str[i - 1] : '';
+        if (prev && THAI_LEADING_VOWEL_RE.test(prev)) continue;
+        if (prev && THAI_TRUE_CLUSTER_RE.test(prev + ch)) continue;
+        // Look ahead past any combining marks to see if this consonant carries a vowel (likely syllable onset)
+        let look = i + 1;
+        let hasVowelMark = false;
+        while (look < len && THAI_COMBINING_RE.test(str[look])) {
+          if (str[look] !== '\u0E4C') hasVowelMark = true; // exclude karan (์)
+          look++;
+        }
+        // If this consonant has a karan (์), it's a silent final consonant — never a syllable start
+        if (i + 1 < len && str[i + 1] === '\u0E4C') continue;
+        if (hasVowelMark || (look < len && THAI_TRAILING_VOWEL_RE.test(str[look]))) {
+          startSet.add(i);
+        }
+      }
+    }
+
+    // Remove any start index that violates Thai leading-vowel or combining-mark integrity
+    const cleaned = [];
+    const sorted = Array.from(startSet).sort(function (a, b) { return a - b; });
+    for (let i = 0; i < sorted.length; i++) {
+      const idx = sorted[i];
+      if (idx < 0 || idx >= len) continue;
+      const ch = str[idx];
+      if (THAI_COMBINING_RE.test(ch) || THAI_TRAILING_VOWEL_RE.test(ch)) continue;
+      if (idx > 0 && THAI_LEADING_VOWEL_RE.test(str[idx - 1]) && THAI_CONSONANT_RE.test(ch)) continue;
+      if (idx + 1 < len && str[idx + 1] === '\u0E4C') continue;
+      cleaned.push(idx);
+    }
+
+    return cleaned.length ? cleaned : [0];
+  }
+
+  /**
+   * Snaps a raw string index in a lyric line to the cleanest Thai syllable/word start.
+   * Never splits combining marks, leading vowels (เ แ โ ใ ไ), trailing vowels, or clusters.
+   */
+  function snapIndexToThaiSyllableStart(str, rawIdx, maxShiftVisual) {
+    if (!str) return 0;
+    const len = str.length;
+    if (rawIdx <= 0) return 0;
+    if (rawIdx >= len) return len;
+
+    const maxShift = typeof maxShiftVisual === 'number' ? maxShiftVisual : 2;
+    let idx = rawIdx;
+
+    // 1) If landed on a combining mark, walk back to its base character
+    while (idx > 0 && THAI_COMBINING_RE.test(str[idx])) {
+      idx--;
+    }
+
+    // 2) If landed on a single space immediately before a word (not a multi-space pause), snap onto the word
+    if (str[idx] === ' ' && idx + 1 < len && str[idx + 1] !== ' ' && (idx === 0 || str[idx - 1] !== ' ')) {
+      idx = idx + 1;
+    }
+
+    // 3) If landed on a consonant right after a leading vowel (เ แ โ ใ ไ), snap before the leading vowel
+    if (idx > 0 && THAI_LEADING_VOWEL_RE.test(str[idx - 1]) && THAI_CONSONANT_RE.test(str[idx] || '')) {
+      idx = idx - 1;
+    }
+
+    // 4) If landed on the 2nd consonant of a cluster (ห+น/ม/ล/ร/ย/ว/ง, อ+ย, ก/ค/ป/พ/ต+ร/ล/ว), snap to cluster start
+    if (idx > 0 && THAI_TRUE_CLUSTER_RE.test(str.slice(idx - 1, idx + 1))) {
+      idx = idx - 1;
+      if (idx > 0 && THAI_LEADING_VOWEL_RE.test(str[idx - 1])) idx = idx - 1;
+    }
+
+    // 5) Check against valid syllable starts
+    const starts = getThaiSyllableStarts(str);
+    if (starts.indexOf(idx) !== -1) return idx;
+
+    // If landed on a multi-space pause, preserve pause position
+    if (/\s/.test(str[idx])) return idx;
+
+    const curCol = countVisualChars(str.slice(0, idx));
+    let bestBack = -1;
+    let bestBackDist = Infinity;
+    let bestFwd = -1;
+    let bestFwdDist = Infinity;
+
+    for (let i = 0; i < starts.length; i++) {
+      const s = starts[i];
+      const sCol = countVisualChars(str.slice(0, s));
+      if (s < idx) {
+        const d = curCol - sCol;
+        if (d < bestBackDist) {
+          bestBackDist = d;
+          bestBack = s;
+        }
+      } else if (s > idx) {
+        const d = sCol - curCol;
+        if (d < bestFwdDist) {
+          bestFwdDist = d;
+          bestFwd = s;
+        }
+        break;
+      }
+    }
+
+    // Prefer snapping backward to the start of the current syllable when within maxShift
+    // (especially when landed on a trailing vowel like า/ะ/ำ or final consonant)
+    if (bestBack >= 0 && bestBackDist <= maxShift) {
+      if (THAI_TRAILING_VOWEL_RE.test(str[idx]) || bestBackDist <= bestFwdDist) {
+        return bestBack;
+      }
+    }
+    if (bestFwd >= 0 && bestFwdDist <= Math.min(1, maxShift)) {
+      return bestFwd;
+    }
+    if (bestBack >= 0 && bestBackDist <= maxShift + 1) {
+      return bestBack;
+    }
+    return idx;
   }
 
   function visualColToStringIndex(str, targetCol) {
@@ -400,19 +590,235 @@
       }
       col++;
     }
-    // Snap before Thai leading vowel (เ แ โ ใ ไ) if target landed right on the consonant after it
-    if (idx > 0 && /[\u0E40-\u0E44]/.test(str[idx - 1]) && /[\u0E01-\u0E2E]/.test(str[idx] || '')) {
-      idx = idx - 1;
-    }
-    return idx;
+    return snapIndexToThaiSyllableStart(str, idx, 2);
   }
 
   function normalizeThaiLeadingVowelChords(chordProText) {
     if (!chordProText) return '';
-    return String(chordProText).replace(
+    let out = String(chordProText);
+    // 1) Snap [Chord] placed before a Thai combining vowel/tone mark: ร[G]ัก -> [G]รัก, เมื[Em]่อง -> [Em]เมื่อง
+    out = out.replace(
+      /([\u0E40-\u0E44]?[\u0E01-\u0E2E][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*)(\[[^\[\]\r\n]+\])([\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])/g,
+      '$2$1$3'
+    );
+    // 2) Snap [Chord] placed immediately after a Thai leading vowel (เ แ โ ใ ไ): เ[G]ธอ -> [G]เธอ
+    out = out.replace(
       /([\u0E40-\u0E44])(\[[^\[\]\r\n]+\])([\u0E01-\u0E2E])/g,
       '$2$1$3'
     );
+    // 3) Snap [Chord] splitting a leading ห/อ cluster: ห[G]มด -> [G]หมด
+    out = out.replace(
+      /([\u0E40-\u0E44]?[ห])(\[[^\[\]\r\n]+\])([งนมยรลว])/g,
+      '$2$1$3'
+    );
+    return out;
+  }
+
+  function stripThaiCombiningWithMap(str) {
+    let stripped = '';
+    const map = [];
+    for (let i = 0; i < str.length; i++) {
+      if (!THAI_COMBINING_RE.test(str[i])) {
+        stripped += str[i];
+        map.push(i);
+      }
+    }
+    return { stripped: stripped, map: map };
+  }
+
+  /**
+   * Resolves a single structured chord anchor `{ chord, above, pos }` to an exact string index
+   * inside `lyricText`, fusing substring/fuzzy Thai syllable matching with normalized horizontal
+   * position `pos` (0.00-1.00) and Thai syllable boundary snapping.
+   */
+  function resolveStructuredChordPosition(lyricText, chordItem, minStrIdx, visualLen) {
+    const posRaw = chordItem && typeof chordItem.pos === 'number' && isFinite(chordItem.pos)
+      ? chordItem.pos
+      : null;
+    const anchor = String((chordItem && (chordItem.above || chordItem.syllable || chordItem.word)) || '').trim();
+
+    if (posRaw !== null && posRaw >= 1.02) {
+      return { strIdx: lyricText.length, trailing: true };
+    }
+    if (!anchor && posRaw !== null && posRaw >= 0.96) {
+      return { strIdx: lyricText.length, trailing: true };
+    }
+
+    const expectedCol = posRaw !== null
+      ? Math.max(0, Math.min(visualLen, Math.round(posRaw * visualLen)))
+      : -1;
+
+    let matchedIdx = -1;
+
+    if (anchor) {
+      const candidates = [];
+      // 1) Exact substring matches at or after minStrIdx
+      let searchFrom = Math.max(0, minStrIdx);
+      while (searchFrom <= lyricText.length - anchor.length) {
+        const found = lyricText.indexOf(anchor, searchFrom);
+        if (found === -1) break;
+        candidates.push(found);
+        searchFrom = found + 1;
+      }
+
+      // 2) Fuzzy match ignoring Thai tone/combining marks if exact match missed
+      if (candidates.length === 0) {
+        const baseText = stripThaiCombiningWithMap(lyricText);
+        const baseAnchor = stripThaiCombiningWithMap(anchor).stripped;
+        if (baseAnchor.length >= 1) {
+          let sFrom = 0;
+          while (sFrom <= baseText.stripped.length - baseAnchor.length) {
+            const f = baseText.stripped.indexOf(baseAnchor, sFrom);
+            if (f === -1) break;
+            const origIdx = baseText.map[f];
+            if (origIdx >= minStrIdx) candidates.push(origIdx);
+            sFrom = f + 1;
+          }
+        }
+      }
+
+      // 3) Prefix fallback (first 2 visual chars of anchor)
+      if (candidates.length === 0 && countVisualChars(anchor) > 2) {
+        const prefixEnd = visualColToStringIndex(anchor, 2);
+        const prefix = anchor.slice(0, Math.max(2, prefixEnd));
+        if (prefix.length >= 2) {
+          let sFrom = Math.max(0, minStrIdx);
+          while (sFrom <= lyricText.length - prefix.length) {
+            const f = lyricText.indexOf(prefix, sFrom);
+            if (f === -1) break;
+            candidates.push(f);
+            sFrom = f + 1;
+          }
+        }
+      }
+
+      if (candidates.length > 0) {
+        if (expectedCol >= 0) {
+          let bestCand = candidates[0];
+          let bestDist = Infinity;
+          for (let i = 0; i < candidates.length; i++) {
+            const col = countVisualChars(lyricText.slice(0, candidates[i]));
+            const dist = Math.abs(col - expectedCol);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestCand = candidates[i];
+            }
+          }
+          const maxAllowedDist = Math.max(8, Math.round(visualLen * 0.4));
+          if (bestDist <= maxAllowedDist) {
+            matchedIdx = bestCand;
+          }
+        } else {
+          matchedIdx = candidates[0];
+        }
+      }
+    }
+
+    if (matchedIdx < 0) {
+      if (expectedCol >= 0) {
+        matchedIdx = visualColToStringIndex(lyricText, expectedCol);
+      } else {
+        matchedIdx = minStrIdx;
+      }
+    }
+
+    let snapped = snapIndexToThaiSyllableStart(lyricText, matchedIdx, 2);
+    if (snapped < minStrIdx) {
+      snapped = Math.min(lyricText.length, minStrIdx);
+    }
+    return { strIdx: snapped, trailing: false };
+  }
+
+  /**
+   * Deterministically converts Vision AI structured `lines[]` into pinpoint-aligned ChordPro text.
+   */
+  function buildChordProFromStructuredLines(lines) {
+    if (!Array.isArray(lines) || lines.length === 0) return '';
+    const out = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const item = lines[i];
+      if (!item || typeof item !== 'object') continue;
+      const type = String(item.type || 'lyric').trim().toLowerCase();
+      const rawText = String(item.text || '').replace(/\r/g, '');
+
+      if (type === 'blank' || (!rawText.trim() && (!Array.isArray(item.chords) || item.chords.length === 0))) {
+        out.push('');
+        continue;
+      }
+
+      if (type === 'section') {
+        const label = cleanSectionName(rawText);
+        if (label) out.push('{comment: ' + label + '}');
+        continue;
+      }
+
+      if (type === 'instrumental') {
+        const trimmed = rawText.trim();
+        if (/^\[.*\]$/.test(trimmed)) {
+          out.push(trimmed);
+        } else if (trimmed) {
+          out.push('[' + trimmed + ']');
+        } else if (Array.isArray(item.chords) && item.chords.length > 0) {
+          const barChords = item.chords
+            .map(function (c) { return normalizeOcrChordToken(typeof c === 'string' ? c : (c && c.chord) || ''); })
+            .filter(isChordToken);
+          if (barChords.length > 0) {
+            out.push('[| ' + barChords.join(' | ') + ' |]');
+          }
+        }
+        continue;
+      }
+
+      // Lyric line with optional structured chords
+      const lyricText = rawText.replace(/\s+$/, '');
+      const chordsArr = Array.isArray(item.chords) ? item.chords : [];
+      if (chordsArr.length === 0) {
+        out.push(normalizeThaiLeadingVowelChords(lyricText));
+        continue;
+      }
+
+      const visualLen = countVisualChars(lyricText);
+      const placements = [];
+      let minStrIdx = 0;
+
+      for (let c = 0; c < chordsArr.length; c++) {
+        const chObj = chordsArr[c];
+        const rawChord = typeof chObj === 'string' ? chObj : (chObj && chObj.chord);
+        const normChord = normalizeOcrChordToken(rawChord || '');
+        if (!isChordToken(normChord)) continue;
+
+        const resolved = resolveStructuredChordPosition(lyricText, chObj, minStrIdx, visualLen);
+        placements.push({
+          chord: normChord,
+          strIdx: resolved.strIdx,
+          trailing: resolved.trailing
+        });
+        if (!resolved.trailing) {
+          minStrIdx = resolved.strIdx;
+        }
+      }
+
+      if (placements.length === 0) {
+        out.push(normalizeThaiLeadingVowelChords(lyricText));
+        continue;
+      }
+
+      let built = lyricText;
+      let trailingStr = '';
+      for (let k = placements.length - 1; k >= 0; k--) {
+        const p = placements[k];
+        if (p.trailing || p.strIdx >= lyricText.length) {
+          trailingStr = ' [' + p.chord + ']' + trailingStr;
+        } else {
+          built = built.slice(0, p.strIdx) + '[' + p.chord + ']' + built.slice(p.strIdx);
+        }
+      }
+
+      out.push(normalizeThaiLeadingVowelChords((built + trailingStr).replace(/\s+$/, '')));
+    }
+
+    return out.join('\n').trim();
   }
 
   const BUILTIN_OCR_CORRECTIONS = [
@@ -1524,18 +1930,20 @@
 
   async function optimizeImageBlobForVision(blob) {
     if (!(typeof Blob !== 'undefined' && blob instanceof Blob)) return blob;
-    // Skip small images (< 750 KB) so we keep 100% lossless pixels
-    if (blob.size <= 750 * 1024) return blob;
     if (typeof document === 'undefined' || typeof Image === 'undefined' || typeof URL === 'undefined') {
       return blob;
     }
     try {
       const img = await loadBlobAsImage(blob);
-      const maxDim = 1800;
       const w = img.naturalWidth || img.width || 0;
       const h = img.naturalHeight || img.height || 0;
       if (!w || !h) return blob;
-      const scale = Math.min(1, maxDim / Math.max(w, h));
+
+      // Preserve horizontal crispness on tall vertical chord sheets (e.g. 800x3000)
+      // instead of squishing width to fit a tiny square bound.
+      const maxW = 1600;
+      const maxH = 3200;
+      const scale = Math.min(1, maxW / w, maxH / h);
       const targetW = Math.max(1, Math.round(w * scale));
       const targetH = Math.max(1, Math.round(h * scale));
       const canvas = document.createElement('canvas');
@@ -1547,10 +1955,36 @@
       ctx.fillRect(0, 0, targetW, targetH);
       ctx.drawImage(img, 0, 0, targetW, targetH);
 
+      // Detect whether sheet background is dark or light from top-left pixel
+      let isDarkBg = false;
+      try {
+        const px = ctx.getImageData(2, 2, 1, 1).data;
+        const luma = 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
+        isDarkBg = luma < 110;
+      } catch (_e) {}
+
+      // Overlay ultra-faint vertical plumb-line guides every 5% width (0.05..0.95)
+      // so Vision AI can drop straight vertical lines from each chord to the exact syllable below.
+      ctx.save();
+      ctx.lineWidth = 1;
+      for (let step = 1; step < 20; step++) {
+        const x = Math.round((targetW * step) / 20) + 0.5;
+        const isMajor = step % 5 === 0;
+        ctx.strokeStyle = isDarkBg
+          ? (isMajor ? 'rgba(56, 189, 248, 0.18)' : 'rgba(56, 189, 248, 0.09)')
+          : (isMajor ? 'rgba(37, 99, 235, 0.16)' : 'rgba(37, 99, 235, 0.08)');
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, targetH);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      const mimeOut = blob.size <= 900 * 1024 ? 'image/png' : 'image/jpeg';
       const optimized = await new Promise(function (resolve) {
-        canvas.toBlob(function (out) { resolve(out || null); }, 'image/jpeg', 0.9);
+        canvas.toBlob(function (out) { resolve(out || null); }, mimeOut, 0.92);
       });
-      if (optimized && optimized.size > 0 && optimized.size < blob.size) {
+      if (optimized && optimized.size > 0) {
         return optimized;
       }
     } catch (_e) {}
@@ -1756,7 +2190,8 @@
     }
 
     // Pass 2: When Typhoon OCR collapses multi-space chord lines to single spaces
-    // (e.g. "G D/F# Em7 Bm7" above a long Thai lyric), spread chords proportionally across the lyric width
+    // (e.g. "G D/F# Em7 Bm7" above a long Thai lyric), spread chords proportionally across visual width
+    // and snap each chord onto the nearest Thai syllable/word start.
     const out = [];
     for (let i = 0; i < splitLines.length; i++) {
       const cur = splitLines[i];
@@ -1768,15 +2203,29 @@
         nextTrim &&
         !/[|]/.test(curTrim) &&
         !/\s{2,}/.test(curTrim) &&
-        classifyTextLine(curTrim) === 'chords' &&
-        classifyTextLine(nextTrim) === 'lyrics'
+        classifyTextLine(curTrim) === 'chord' &&
+        classifyTextLine(nextTrim) === 'lyric'
       ) {
         const chordTokens = curTrim.split(/\s+/).filter(Boolean);
-        const lyricLen = nextTrim.length;
-        if (chordTokens.length >= 2 && lyricLen > curTrim.length + 6) {
+        const lyricVisualLen = countVisualChars(nextTrim);
+        if (chordTokens.length >= 2 && lyricVisualLen > curTrim.length + 5) {
+          const syllableStarts = getThaiSyllableStarts(nextTrim);
+          const syllableCols = syllableStarts.map(function (sIdx) {
+            return countVisualChars(nextTrim.slice(0, sIdx));
+          });
           let spaced = '';
           for (let c = 0; c < chordTokens.length; c++) {
-            const targetPos = Math.round((c * lyricLen) / chordTokens.length);
+            const rawTargetCol = Math.round((c * lyricVisualLen) / chordTokens.length);
+            let snappedCol = rawTargetCol;
+            let bestDist = Infinity;
+            for (let s = 0; s < syllableCols.length; s++) {
+              const d = Math.abs(syllableCols[s] - rawTargetCol);
+              if (d < bestDist) {
+                bestDist = d;
+                snappedCol = syllableCols[s];
+              }
+            }
+            const targetPos = bestDist <= 3 ? snappedCol : rawTargetCol;
             if (spaced.length < targetPos) {
               spaced += ' '.repeat(targetPos - spaced.length);
             } else if (spaced.length > 0) {
@@ -1891,7 +2340,7 @@
 
       for (let mi = 0; mi < modelsToTry.length; mi++) {
         const model = modelsToTry[mi];
-        const thinkingModes = model.includes('2.5') ? [false, true] : [false];
+        const thinkingModes = model.includes('2.5') ? [true, false] : [false];
         for (let ti = 0; ti < thinkingModes.length; ti++) {
           const withThinking = thinkingModes[ti];
           for (let attempt = 0; attempt < 2; attempt++) {
@@ -1900,12 +2349,12 @@
                 encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(cfg.apiKey);
 
               const genConfig = {
-                temperature: 0.1,
-                maxOutputTokens: 8192,
+                temperature: 0.05,
+                maxOutputTokens: 16384,
                 responseMimeType: 'application/json'
               };
               if (model.includes('2.5')) {
-                genConfig.thinkingConfig = { thinkingBudget: withThinking ? 512 : 0 };
+                genConfig.thinkingConfig = { thinkingBudget: withThinking ? 2048 : 0 };
               }
 
               const res = await fetchWithTimeout(url, {
@@ -1917,12 +2366,12 @@
                     role: 'user',
                     parts: [
                       { inlineData: { mimeType: mimeType || 'image/png', data: base64Data } },
-                      { text: 'Transcribe this Thai chord sheet image into the exact ChordPro JSON schema.' }
+                      { text: 'Transcribe this Thai chord sheet image with pinpoint chord-over-syllable alignment using the exact structured JSON schema.' }
                     ]
                   }],
                   generationConfig: genConfig
                 })
-              }, 45000);
+              }, 65000);
 
               if (res.ok) {
                 const data = await res.json();
@@ -2120,7 +2569,7 @@
         songId: context.songId,
         onProgress: context.onProgress
       });
-      if (customOut && typeof customOut === 'object' && customOut.chordpro_content) {
+      if (customOut && typeof customOut === 'object' && (customOut.chordpro_content || Array.isArray(customOut.lines))) {
         return customOut;
       }
       if (typeof customOut === 'string') {
@@ -2192,7 +2641,7 @@
             }
           });
           const timeoutPromise = new Promise(function (_resolve, reject) {
-            setTimeout(function () { reject(new Error('Edge Function timeout (50s)')); }, 50000);
+            setTimeout(function () { reject(new Error('Edge Function timeout (70s)')); }, 70000);
           });
           const res = await Promise.race([invokePromise, timeoutPromise]);
 
@@ -2219,8 +2668,10 @@
             }
           }
           if (!res.error && res.data) {
-            const payload = (res.data.data && res.data.data.chordpro_content) ? res.data.data : res.data;
-            if (payload && payload.chordpro_content) {
+            const payload = (res.data.data && (res.data.data.chordpro_content || Array.isArray(res.data.data.lines)))
+              ? res.data.data
+              : res.data;
+            if (payload && (payload.chordpro_content || Array.isArray(payload.lines))) {
               return payload;
             }
             if (res.data.error) {
@@ -3004,9 +3455,28 @@
         const visionJson = await tryVisionAiChordPro(imageBlob, vCtx);
         if (vCtx.lastVisionError) lastVisionError = vCtx.lastVisionError;
 
-        if (visionJson && typeof visionJson.chordpro_content === 'string' && visionJson.chordpro_content.trim()) {
+        let rawVisionCp = '';
+        if (visionJson && Array.isArray(visionJson.lines) && visionJson.lines.length > 0) {
+          rawVisionCp = buildChordProFromStructuredLines(visionJson.lines);
+        }
+        if (!rawVisionCp && visionJson && typeof visionJson.chordpro_content === 'string' && visionJson.chordpro_content.trim()) {
+          rawVisionCp = visionJson.chordpro_content.trim();
+          // If Edge Function returned raw plain text from Typhoon OCR (no ChordPro brackets yet),
+          // run Typhoon chord-line normalization + Thai-syllable Monospace->ChordPro conversion.
+          const isTyphoonProvider = /^typhoon/i.test(String(visionJson.provider || visionJson.modelUsed || ''));
+          const hasChordProBrackets = /\[[A-G|#b][^\[\]\n]*\]/.test(rawVisionCp);
+          if (!hasChordProBrackets && (isTyphoonProvider || /\n/.test(rawVisionCp))) {
+            const normPlain = normalizeTyphoonChordLines(rawVisionCp);
+            const converted = convertMonospaceToChordPro(normPlain);
+            if (converted && /\[[A-G|#b][^\[\]\n]*\]/.test(converted)) {
+              rawVisionCp = converted;
+            }
+          }
+        }
+
+        if (rawVisionCp) {
           onProgress('กำลังตรวจสอบความแม่นยำ ChordPro...', 94);
-          const cleanedCp = applyLearnedCorrectionRules(visionJson.chordpro_content.trim(), memory.correctionRules);
+          const cleanedCp = applyLearnedCorrectionRules(rawVisionCp, memory.correctionRules);
           const mono = convertChordProToMonospace(cleanedCp);
           const chords = uniqueChords(extractChordsFromText(cleanedCp));
           const origKey = String(visionJson.original_key || '').trim() || detectOriginalKey(chords, cleanedCp) || 'C';
@@ -3024,13 +3494,13 @@
             source_domain: sourceDomain,
             sourceDomain: sourceDomain,
             is_verified: false,
-            rawAiOutput: visionJson.chordpro_content.trim(),
+            rawAiOutput: rawVisionCp,
             chords: chords,
             lineCount: cleanedCp.split('\n').length,
             source: 'vision-ai',
             isFallbackOcr: false,
-            provider: visionJson.modelUsed || 'vision-ai',
-            modelUsed: visionJson.modelUsed || 'vision-ai',
+            provider: visionJson.provider || visionJson.modelUsed || 'vision-ai',
+            modelUsed: visionJson.modelUsed || visionJson.provider || 'vision-ai',
             systemPromptUsed: systemPrompt,
             memoryApplied: {
               rulesCount: memory.correctionRules.length,
@@ -3319,8 +3789,12 @@
     sanitizeChordPro: cleanOcrArtifacts,
     saveVerifiedAndTeach: saveVerifiedAndTeach,
 
-    // Spatial OCR alignment
+    // Spatial OCR & Thai syllable alignment
     classifyTextLine: classifyTextLine,
+    getThaiSyllableStarts: getThaiSyllableStarts,
+    snapIndexToThaiSyllableStart: snapIndexToThaiSyllableStart,
+    normalizeThaiLeadingVowelChords: normalizeThaiLeadingVowelChords,
+    buildChordProFromStructuredLines: buildChordProFromStructuredLines,
     alignOcrDataToChordSheet: alignOcrDataToChordSheet,
     parseRawTextToAlignedSheet: parseRawTextToAlignedSheet,
 
@@ -3333,6 +3807,7 @@
     TYPHOON_OCR_V2_PROMPT: TYPHOON_OCR_V2_PROMPT,
     parseTyphoonOcrElements: parseTyphoonOcrElements,
     extractPlainTextFromTyphoonOutput: extractPlainTextFromTyphoonOutput,
+    normalizeTyphoonChordLines: normalizeTyphoonChordLines,
     parseTyphoonOcrResponse: parseTyphoonOcrResponse,
 
     // Persistence / DB cache
