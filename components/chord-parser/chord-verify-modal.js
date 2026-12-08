@@ -148,6 +148,7 @@
     provSelect.id = 'cvmVisionProviderSelect';
     [
       { v: 'auto', t: 'Auto (Google Gemini Flash / Edge Function)' },
+      { v: 'typhoon', t: 'Typhoon OCR (OpenTyphoon.ai — แม่นภาษาไทย)' },
       { v: 'gemini', t: 'Google Gemini Flash (Direct Browser API)' },
       { v: 'openai', t: 'OpenAI Vision API (gpt-4o-mini / gpt-4o)' },
       { v: 'ocr', t: 'Offline Spatial OCR + Learned Memory Rules' }
@@ -160,21 +161,56 @@
     provWrap.appendChild(provSelect);
 
     const keyWrap = el('div', 'cvm-field cvm-grow');
-    keyWrap.appendChild(el('label', 'cvm-label', 'Google Gemini API Key (ใส่เพื่อใช้ Gemini Flash แกะตรงจากภาพ)'));
+    const apiKeyLabel = el('label', 'cvm-label', 'API Key (Gemini / OpenTyphoon / OpenAI)');
+    keyWrap.appendChild(apiKeyLabel);
     const apiKeyInp = el('input', 'cvm-input');
     apiKeyInp.type = 'password';
     apiKeyInp.id = 'cvmVisionApiKeyInput';
-    apiKeyInp.placeholder = 'วาง Gemini API Key ที่นี่ (ขึ้นต้นด้วย AIza...)';
     apiKeyInp.value = visionCfg.apiKey || '';
+
+    function syncProviderKeyHints(prov) {
+      if (prov === 'typhoon') {
+        apiKeyLabel.textContent = 'OpenTyphoon API Key (ใช้ Typhoon OCR V2 / 1.5 แกะภาษาไทยและคอร์ด)';
+        apiKeyInp.placeholder = 'วาง OpenTyphoon API Key ที่นี่ (ขึ้นต้นด้วย sk-...)';
+      } else if (prov === 'openai') {
+        apiKeyLabel.textContent = 'OpenAI API Key (ใช้ gpt-4o-mini / gpt-4o)';
+        apiKeyInp.placeholder = 'วาง OpenAI API Key ที่นี่ (ขึ้นต้นด้วย sk-...)';
+      } else if (prov === 'ocr') {
+        apiKeyLabel.textContent = 'API Key (ไม่ต้องใส่สำหรับ Offline OCR)';
+        apiKeyInp.placeholder = 'โหมด Offline OCR ไม่ต้องใช้ API Key';
+      } else {
+        apiKeyLabel.textContent = 'Google Gemini API Key (ใส่เพื่อใช้ Gemini Flash แกะตรงจากภาพ)';
+        apiKeyInp.placeholder = 'วาง Gemini API Key ที่นี่ (ขึ้นต้นด้วย AIza...)';
+      }
+    }
+    syncProviderKeyHints(provSelect.value);
+
+    function defaultModelForProvider(prov) {
+      if (prov === 'typhoon') return 'typhoon-ocr';
+      if (prov === 'openai') return 'gpt-4o-mini';
+      return 'gemini-2.5-flash';
+    }
+
+    provSelect.addEventListener('change', function () {
+      const chosenProv = provSelect.value;
+      syncProviderKeyHints(chosenProv);
+      const current = Parser.getVisionConfig();
+      Parser.setVisionConfig({
+        provider: chosenProv,
+        apiKey: apiKeyInp.value.trim(),
+        model: defaultModelForProvider(chosenProv),
+        autoParseOnOpen: current.autoParseOnOpen
+      });
+    });
+
     apiKeyInp.addEventListener('input', function () {
       const val = apiKeyInp.value.trim();
       const current = Parser.getVisionConfig();
       const nextProv = current.provider === 'auto' && val ? (val.startsWith('sk-') ? 'openai' : 'gemini') : current.provider;
-      const nextModel = nextProv === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash';
       Parser.setVisionConfig({
         apiKey: val,
         provider: nextProv,
-        model: nextModel,
+        model: defaultModelForProvider(nextProv),
         autoParseOnOpen: current.autoParseOnOpen
       });
     });
@@ -199,20 +235,59 @@
         chosenProv = enteredKey.startsWith('sk-') ? 'openai' : 'gemini';
         provSelect.value = chosenProv;
       }
-      const nextModel = chosenProv === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash';
+      syncProviderKeyHints(chosenProv);
       Parser.setVisionConfig({
         provider: chosenProv,
         apiKey: enteredKey,
-        model: nextModel,
+        model: defaultModelForProvider(chosenProv),
         autoParseOnOpen: autoParseInp.checked
       });
       onToast('บันทึกการตั้งค่า Vision AI เรียบร้อยแล้ว ✔', false);
+    });
+
+    const testCfgBtn = el('button', 'cvm-btn cvm-btn-secondary', '🧪 ทดสอบ API');
+    testCfgBtn.type = 'button';
+    testCfgBtn.id = 'cvmTestVisionBtn';
+    testCfgBtn.addEventListener('click', async function () {
+      if (typeof Parser.testVisionConnection !== 'function') return;
+      const enteredKey = apiKeyInp.value.trim();
+      let chosenProv = provSelect.value;
+      if (enteredKey && chosenProv === 'auto') {
+        chosenProv = enteredKey.startsWith('sk-') ? 'openai' : 'gemini';
+        provSelect.value = chosenProv;
+      }
+      syncProviderKeyHints(chosenProv);
+      Parser.setVisionConfig({
+        provider: chosenProv,
+        apiKey: enteredKey,
+        model: defaultModelForProvider(chosenProv),
+        autoParseOnOpen: autoParseInp.checked
+      });
+      testCfgBtn.disabled = true;
+      testCfgBtn.textContent = '⏳ กำลังทดสอบ...';
+      try {
+        const res = await Parser.testVisionConnection({
+          provider: chosenProv,
+          apiKey: enteredKey,
+          model: defaultModelForProvider(chosenProv)
+        });
+        showBanner((res.ok ? '✅ ' : '⚠️ ') + res.message, res.ok ? 'success' : 'error');
+        onToast(res.message, !res.ok);
+      } catch (e) {
+        const msg = (e && e.message) ? e.message : String(e);
+        showBanner('⚠️ ทดสอบไม่สำเร็จ: ' + msg, 'error');
+        onToast(msg, true);
+      } finally {
+        testCfgBtn.disabled = false;
+        testCfgBtn.textContent = '🧪 ทดสอบ API';
+      }
     });
 
     cfgRow.appendChild(provWrap);
     cfgRow.appendChild(keyWrap);
     cfgRow.appendChild(autoParseWrap);
     cfgRow.appendChild(saveCfgBtn);
+    cfgRow.appendChild(testCfgBtn);
 
     const promptLabel = el('div', 'cvm-label', '📜 System Prompt ปัจจุบัน (พร้อม Dynamic Few-Shot & กฎจาก chord_parser_memory):');
     const promptPre = el('pre', 'cvm-prompt-pre');
@@ -622,18 +697,22 @@
 
         const applied = result.memoryApplied || { rulesCount: 0, examplesCount: 0 };
         if (result.source === 'fallback-ocr' || result.isFallbackOcr) {
+          const activeProv = (Parser.getVisionConfig().provider || 'auto');
+          const provName = activeProv === 'typhoon'
+            ? 'Typhoon OCR (OpenTyphoon.ai)'
+            : (activeProv === 'openai' ? 'OpenAI Vision AI' : 'Vision AI (Gemini / Edge)');
           if (result.visionError) {
             const warnMsg =
-              '⚠️ เชื่อมต่อ Google Gemini Vision AI ไม่สำเร็จ: ' + result.visionError + '\n' +
+              '⚠️ เชื่อมต่อ ' + provName + ' ไม่สำเร็จ: ' + result.visionError + '\n' +
               '👉 ระบบได้สลับมาใช้ Offline OCR สำรองและล้างคอร์ดให้อัตโนมัติ (สามารถเปิดดูการตั้งค่าใน "⚙️ Vision AI & Prompt")';
             showBanner(warnMsg, 'error');
-            onToast('⚠️ Gemini Vision: ' + result.visionError, true);
+            onToast('⚠️ ' + provName + ': ' + result.visionError, true);
           } else {
             const warnMsg =
-              '⚠️ ฟังก์ชัน Edge ยังไม่เปิดใช้งาน และยังไม่ได้ใส่ Gemini API Key ในระบบ (กำลังใช้ Offline OCR สำรอง + ล้างอักขระเพี้ยนอัตโนมัติ)\n' +
-              '👉 กดที่ปุ่ม "⚙️ Vision AI & Prompt" ด้านบนขวา แล้วใส่ Google Gemini API Key เพื่อให้ระบบใช้โมเดล Gemini Flash แกะตรงจากภาพได้อย่างแม่นยำ 100%!';
+              '⚠️ ฟังก์ชัน Edge ยังไม่เปิดใช้งาน และยังไม่ได้ใส่ API Key ในระบบ (กำลังใช้ Offline OCR สำรอง + ล้างอักขระเพี้ยนอัตโนมัติ)\n' +
+              '👉 กดที่ปุ่ม "⚙️ Vision AI & Prompt" ด้านบนขวา แล้วเลือก Typhoon OCR หรือ Gemini Flash พร้อมใส่ API Key เพื่อความแม่นยำสูงสุด!';
             showBanner(warnMsg, 'error');
-            onToast('⚠️ กำลังใช้ Offline OCR สำรอง — แนะนำใส่ Gemini API Key ใน ⚙️ Vision AI & Prompt เพื่อความแม่นยำสูงสุด', true);
+            onToast('⚠️ กำลังใช้ Offline OCR สำรอง — แนะนำใส่ Typhoon OCR / Gemini API Key ใน ⚙️ Vision AI & Prompt', true);
           }
         } else {
           const modelTag = result.modelUsed || result.provider || 'Gemini Flash';

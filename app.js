@@ -1744,6 +1744,25 @@ async function loadRealWebChordResult(item, allResults = []) {
  * 6) Image OCR / AI Chord Scanner
  * ============================================================================== */
 async function scanImageWithOCR(imageFileOrBlob, progressCb) {
+  const Parser = window.MellowChordParser;
+  if (Parser && typeof Parser.getVisionConfig === 'function' && typeof Parser.parseChordImage === 'function') {
+    const vcfg = Parser.getVisionConfig();
+    if (vcfg && vcfg.provider !== 'ocr' && (vcfg.apiKey || vcfg.provider === 'typhoon')) {
+      try {
+        const res = await Parser.parseChordImage(imageFileOrBlob, {
+          onProgress: (msg, pct) => {
+            if (progressCb) progressCb(msg, pct);
+          }
+        });
+        if (res && !res.isFallbackOcr && (res.chordpro_content || res.alignedText)) {
+          return res.chordpro_content || res.alignedText;
+        }
+      } catch (err) {
+        console.warn('[scanImageWithOCR] Vision/Typhoon OCR failed, falling back to Tesseract.js:', err);
+      }
+    }
+  }
+
   if (progressCb) progressCb('กำลังโหลดโมดูล AI/OCR...', 5);
   const { createWorker } = await import('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js');
 
@@ -4291,12 +4310,19 @@ function openSaveChordModeModal(song, shift = 0) {
           (window.MellowChordParser && typeof window.MellowChordParser.getCachedParsedChord === 'function'
             ? window.MellowChordParser.getCachedParsedChord(song)
             : null);
+        const vcfgNow = (window.MellowChordParser && typeof window.MellowChordParser.getVisionConfig === 'function')
+          ? window.MellowChordParser.getVisionConfig()
+          : null;
+        const hasVisionKeyNow = Boolean(vcfgNow && vcfgNow.provider !== 'ocr' && vcfgNow.apiKey && String(vcfgNow.apiKey).trim());
+        const cachedIsStaleFallback = Boolean(
+          cached && !cached.is_verified && (cached.isFallbackOcr || cached.source === 'fallback-ocr') && hasVisionKeyNow
+        );
 
-        if (directSheet && directSheet.monospaceText && !directSheet.chordpro_content) {
+        if (!cachedIsStaleFallback && directSheet && directSheet.monospaceText && !directSheet.chordpro_content) {
           initialText = directSheet.monospaceText;
           detectedKey = directSheet.originalKey || detectedKey;
           statusEl.textContent = '✅ โหลดผลแกะคอร์ดจากแคชแล้ว — คุณสามารถปรับแก้ข้อความด้านล่างได้เลย';
-        } else if (cached && (cached.chordpro_content || cached.monospaceText)) {
+        } else if (!cachedIsStaleFallback && cached && (cached.chordpro_content || cached.monospaceText)) {
           initialText = cached.chordpro_content || cached.monospaceText;
           detectedKey = cached.original_key || cached.originalKey || detectedKey;
           statusEl.textContent = '✅ โหลดผลแกะคอร์ดจากแคชแล้ว — คุณสามารถปรับแก้ข้อความด้านล่างได้เลย';

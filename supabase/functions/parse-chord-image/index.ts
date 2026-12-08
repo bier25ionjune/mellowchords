@@ -248,6 +248,155 @@ async function callOpenAiVision(
   return extractJsonObject(text);
 }
 
+const TYPHOON_OCR_V2_PROMPT = [
+  '- Extract layout information from the provided PDF image.',
+  '- For each layout element, output its bbox, category, and the text content within the bbox.',
+  '- Bbox format: [x1, y1, x2, y2].',
+  "- Allowed layout categories: ['header', 'title', 'text', 'figure', 'table', 'formula', 'figure_caption', 'table_caption', 'formula_caption', 'figure_footnote', 'table_footnote', 'page_footnote', 'footer'].",
+  '- Text extraction and formatting:',
+  "  1) For 'figure', the text field must be an empty string.",
+  "  2) For 'formula', format text as LaTeX.",
+  "  3) For 'table', format text as HTML.",
+  '  4) For all other categories (e.g., text, title), format text as Markdown.',
+  '- The output text must be exactly the original text from the image, with no translation or rewriting.',
+  '- Sort all layout elements in human reading order.',
+  '- Final output must be a single JSON object.'
+].join('\n');
+
+const TYPHOON_OCR_V15_PROMPT =
+  'Extract all text from the image accurately. Preserve every chord symbol, Thai lyric, line break, and horizontal spacing above lyrics.';
+
+function extractTyphoonPlainText(raw: string): string {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  const fenceMatch = str.match(/```(?:json)?\s*([\s\S]*?)(?:```|$)/i);
+  const body = (fenceMatch ? fenceMatch[1] : str).trim();
+  if (body.startsWith('[')) {
+    let elements: Array<{ category?: string; text?: string }> | null = null;
+    try {
+      const parsed = JSON.parse(body);
+      if (Array.isArray(parsed)) elements = parsed;
+    } catch {
+      const cut = body.lastIndexOf('{"bbox"');
+      if (cut > 0) {
+        try {
+          const recovered = body.slice(0, cut).trim().replace(/,\s*$/, '') + ']';
+          const parsed = JSON.parse(recovered);
+          if (Array.isArray(parsed)) elements = parsed;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (elements && elements.length > 0) {
+      const skipCats = new Set(['figure', 'footer', 'page_footnote']);
+      return elements
+        .filter((e) => e && !skipCats.has(String(e.category || '').toLowerCase()) && String(e.text || '').trim())
+        .map((e) => {
+          let t = String(e.text || '');
+          if (String(e.category || '').toLowerCase() === 'table' || /<table[\s>]/i.test(t)) {
+            t = t
+              .replace(/<br\s*\/?>/gi, '\n')
+              .replace(/<\/tr>/gi, '\n')
+              .replace(/<\/t[dh]>\s*<t[dh][^>]*>/gi, '  ')
+              .replace(/<[^>]+>/g, '');
+          }
+          return t.replace(/^#{1,6}\s+/gm, '').replace(/\*\*(.*?)\*\*/g, '$1');
+        })
+        .join('\n');
+    }
+  }
+  return str
+    .replace(/^```(?:markdown|md|text)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .trim();
+}
+
+async function callTyphoonOcr(
+  apiKey: string,
+  preferredModel: string,
+  imageBase64: string,
+  mimeType: string
+): Promise<{ parsed: Record<string, unknown>; modelUsed: string }> {
+  const modelsToTry = [
+    preferredModel && /^typhoon/i.test(preferredModel) && preferredModel !== 'typhoon-ocr-v2' ? preferredModel : 'typhoon-ocr',
+    'typhoon-ocr',
+    'typhoon-ocr-v1.5'
+  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+
+  let lastError: Error | null = null;
+  for (const model of modelsToTry) {
+    const isV2 = /v2|ocr2/i.test(model);
+    const prompt = isV2 ? TYPHOON_OCR_V2_PROMPT : TYPHOON_OCR_V15_PROMPT;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetchWithTimeout('https://api.opentyphoon.ai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`
+          },
+          body: JSON.stringify({
+            model,
+            temperature: isV2 ? 0.0 : 0.1,
+            max_tokens: 8192,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'image_url',
+                    image_url: {
+                      url: `data:${mimeType || 'image/png'};base64,${imageBase64}`
+                    }
+                  },
+                  { type: 'text', text: prompt }
+                ]
+              }
+            ]
+          })
+        }, 60000);
+
+        if (res.ok) {
+          const data = await res.json();
+          const rawText = data?.choices?.[0]?.message?.content || '';
+          const plain = extractTyphoonPlainText(rawText);
+          if (!plain) throw new Error(`Typhoon OCR (${model}) returned empty text`);
+          return {
+            parsed: {
+              title: '',
+              artist: '',
+              original_key: '',
+              chordpro_content: plain
+            },
+            modelUsed: model
+          };
+        }
+
+        const errText = await res.text();
+        lastError = new Error(`Typhoon OCR error (${res.status} on ${model}): ${errText.slice(0, 200)}`);
+        if (res.status === 401 || res.status === 403) throw lastError;
+        if (res.status === 404 || res.status === 400) break;
+        if ((res.status === 429 || res.status === 503 || res.status >= 500) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        break;
+      } catch (err: any) {
+        lastError = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  throw lastError || new Error('Typhoon OCR failed');
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: CORS_HEADERS });
@@ -351,20 +500,33 @@ Deno.serve(async (req: Request) => {
       dynamicSection
     ).trim();
 
-    // 2) Dispatch to configured Vision AI provider
+    // 2) Dispatch to configured Vision AI / OCR provider
+    const requestedProvider = String(body.provider || '').trim().toLowerCase();
+    const requestedModel = String(body.model || '').trim();
+    const typhoonKey = Deno.env.get('TYPHOON_API_KEY') || Deno.env.get('TYPHOON_OCR_API_KEY') || '';
     const geminiKey = Deno.env.get('GEMINI_API_KEY') || '';
     const openAiKey = Deno.env.get('OPENAI_API_KEY') || '';
     let parsed: Record<string, unknown>;
     let provider = '';
 
-    if (geminiKey) {
+    if ((requestedProvider === 'typhoon' || (!geminiKey && !openAiKey)) && typhoonKey) {
+      const preferredTyphoon = requestedModel || Deno.env.get('TYPHOON_OCR_MODEL') || 'typhoon-ocr-v2';
+      const tyResult = await callTyphoonOcr(typhoonKey, preferredTyphoon, imageBase64, mimeType);
+      parsed = tyResult.parsed;
+      provider = tyResult.modelUsed;
+    } else if (geminiKey) {
       try {
         provider = Deno.env.get('GEMINI_VISION_MODEL') || 'gemini-2.5-flash';
         const gemResult = await callGeminiVision(geminiKey, provider, systemPrompt, imageBase64, mimeType);
         parsed = gemResult.parsed;
         provider = gemResult.modelUsed;
       } catch (gemErr) {
-        if (openAiKey) {
+        if (typhoonKey) {
+          console.warn('[Edge Function] Gemini failed, falling back to Typhoon OCR:', gemErr);
+          const tyResult = await callTyphoonOcr(typhoonKey, Deno.env.get('TYPHOON_OCR_MODEL') || 'typhoon-ocr-v2', imageBase64, mimeType);
+          parsed = tyResult.parsed;
+          provider = tyResult.modelUsed;
+        } else if (openAiKey) {
           console.warn('[Edge Function] Gemini failed, falling back to OpenAI:', gemErr);
           provider = Deno.env.get('OPENAI_VISION_MODEL') || 'gpt-4o-mini';
           parsed = await callOpenAiVision(openAiKey, provider, systemPrompt, imageBase64, mimeType);

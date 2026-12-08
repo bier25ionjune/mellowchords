@@ -136,11 +136,15 @@
       const raw = localStorage.getItem(VISION_CFG_KEY);
       if (!raw) return { provider: 'auto', apiKey: '', model: 'gemini-2.5-flash', autoParseOnOpen: true };
       const parsed = JSON.parse(raw);
+      const provider = (parsed && parsed.provider) || 'auto'; // 'auto' | 'gemini' | 'openai' | 'typhoon' | 'edge' | 'ocr'
       const rawModel = (parsed && parsed.model) || '';
+      const defaultModel = provider === 'typhoon'
+        ? 'typhoon-ocr'
+        : (provider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash');
       return {
-        provider: (parsed && parsed.provider) || 'auto', // 'auto' | 'gemini' | 'openai' | 'edge' | 'ocr'
+        provider: provider,
         apiKey: (parsed && parsed.apiKey) || '',
-        model: (rawModel && rawModel !== 'gemini-3.8-flash') ? rawModel : 'gemini-2.5-flash',
+        model: (rawModel && rawModel !== 'gemini-3.8-flash' && rawModel !== 'typhoon-ocr-v2') ? rawModel : defaultModel,
         autoParseOnOpen: parsed && typeof parsed.autoParseOnOpen === 'boolean' ? parsed.autoParseOnOpen : true
       };
     } catch (_e) {
@@ -151,11 +155,15 @@
   function setVisionConfig(cfg) {
     try {
       if (typeof localStorage === 'undefined') return;
+      const provider = (cfg && cfg.provider) || 'auto';
       const model = String((cfg && cfg.model) || '').trim();
+      const defaultModel = provider === 'typhoon'
+        ? 'typhoon-ocr'
+        : (provider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash');
       const next = {
-        provider: (cfg && cfg.provider) || 'auto',
+        provider: provider,
         apiKey: String((cfg && cfg.apiKey) || '').trim(),
-        model: (model && model !== 'gemini-3.8-flash') ? model : 'gemini-2.5-flash',
+        model: (model && model !== 'gemini-3.8-flash' && model !== 'typhoon-ocr-v2') ? model : defaultModel,
         autoParseOnOpen: typeof (cfg && cfg.autoParseOnOpen) === 'boolean' ? cfg.autoParseOnOpen : true
       };
       localStorage.setItem(VISION_CFG_KEY, JSON.stringify(next));
@@ -1581,14 +1589,299 @@
     }
   }
 
+  const TYPHOON_OCR_V2_PROMPT = [
+    '- Extract layout information from the provided PDF image.',
+    '- For each layout element, output its bbox, category, and the text content within the bbox.',
+    '- Bbox format: [x1, y1, x2, y2].',
+    "- Allowed layout categories: ['header', 'title', 'text', 'figure', 'table', 'formula', 'figure_caption', 'table_caption', 'formula_caption', 'figure_footnote', 'table_footnote', 'page_footnote', 'footer'].",
+    '- Text extraction and formatting:',
+    "  1) For 'figure', the text field must be an empty string.",
+    "  2) For 'formula', format text as LaTeX.",
+    "  3) For 'table', format text as HTML.",
+    '  4) For all other categories (e.g., text, title), format text as Markdown.',
+    '- The output text must be exactly the original text from the image, with no translation or rewriting.',
+    '- Sort all layout elements in human reading order.',
+    '- Final output must be a single JSON object.'
+  ].join('\n');
+
+  const TYPHOON_OCR_V15_PROMPT =
+    'Extract all text from the image accurately. Preserve every chord symbol, Thai lyric, line break, and horizontal spacing above lyrics.';
+
+  async function optimizeImageBlobForTyphoon(blob) {
+    if (!(typeof Blob !== 'undefined' && blob instanceof Blob)) return blob;
+    if (typeof document === 'undefined' || typeof Image === 'undefined' || typeof URL === 'undefined') {
+      return blob;
+    }
+    try {
+      const img = await loadBlobAsImage(blob);
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (!w || !h) return blob;
+      const longSide = Math.max(w, h);
+      // Official Typhoon OCR V2 recommendation: upscale images under 1,600px on the long edge
+      // while capping very large uploads at 2,048px to keep API payload fast.
+      let scale = 1;
+      if (longSide < 1600) {
+        scale = 1600 / longSide;
+      } else if (longSide > 2048) {
+        scale = 2048 / longSide;
+      } else if (blob.size <= 1500 * 1024) {
+        return blob;
+      }
+      const targetW = Math.max(1, Math.round(w * scale));
+      const targetH = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return blob;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const out = await new Promise(function (resolve) {
+        canvas.toBlob(function (b) { resolve(b || null); }, 'image/png');
+      });
+      if (out && out.size > 0) return out;
+    } catch (_e) {}
+    return blob;
+  }
+
+  function htmlTableToPlainLines(html) {
+    return String(html || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/tr>/gi, '\n')
+      .replace(/<\/t[dh]>\s*<t[dh][^>]*>/gi, '  ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'");
+  }
+
+  function cleanTyphoonTextLine(line) {
+    return String(line || '')
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/\*\*(.*?)\*\*/g, '$1')
+      .replace(/\r/g, '');
+  }
+
+  function parseTyphoonOcrElements(raw) {
+    const str = String(raw || '').trim();
+    if (!str) return null;
+    const fenceMatch = str.match(/```(?:json)?\s*([\s\S]*?)(?:```|$)/i);
+    const body = (fenceMatch ? fenceMatch[1] : str).trim();
+    if (!body.startsWith('[')) return null;
+    try {
+      const parsed = JSON.parse(body);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch (_e) {
+      // Truncation recovery (official Typhoon OCR V2 helper pattern)
+      const cut = body.lastIndexOf('{"bbox"');
+      if (cut > 0) {
+        try {
+          const recovered = body.slice(0, cut).trim().replace(/,\s*$/, '') + ']';
+          const parsed = JSON.parse(recovered);
+          return Array.isArray(parsed) ? parsed : null;
+        } catch (_e2) {}
+      }
+      return null;
+    }
+  }
+
+  function extractPlainTextFromTyphoonOutput(rawContent) {
+    const elements = parseTyphoonOcrElements(rawContent);
+    if (elements && elements.length > 0) {
+      const skipCats = { figure: true, footer: true, page_footnote: true };
+      const chunks = [];
+      for (let i = 0; i < elements.length; i++) {
+        const el = elements[i];
+        if (!el || typeof el !== 'object') continue;
+        const cat = String(el.category || '').toLowerCase();
+        if (skipCats[cat]) continue;
+        let txt = String(el.text || '');
+        if (!txt.trim()) continue;
+        if (cat === 'table' || /<table[\s>]/i.test(txt)) {
+          txt = htmlTableToPlainLines(txt);
+        }
+        const cleanedLines = txt.split('\n').map(cleanTyphoonTextLine);
+        chunks.push(cleanedLines.join('\n'));
+      }
+      return chunks.join('\n');
+    }
+
+    let plain = String(rawContent || '')
+      .trim()
+      .replace(/^```(?:markdown|md|text)?\s*/i, '')
+      .replace(/\s*```$/i, '');
+    if (/<table[\s>]/i.test(plain)) {
+      plain = htmlTableToPlainLines(plain);
+    }
+    return plain.split('\n').map(cleanTyphoonTextLine).join('\n');
+  }
+
+  function normalizeTyphoonChordLines(plainText) {
+    const rawLines = String(plainText || '').split('\n');
+    const splitLines = [];
+
+    // Pass 1: Split lines where Typhoon OCR merged leading chords + Thai lyrics onto one line
+    // e.g. "G D/F# Em7 Bm7 ในคืนที่ดาวเต็มฟ้า ฉันยังคงคิดถึงเธอ"
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        splitLines.push('');
+        continue;
+      }
+      if (/[\u0E00-\u0E7F]/.test(trimmed) && !trimmed.includes('[')) {
+        const tokens = trimmed.split(/\s+/);
+        let chordCount = 0;
+        while (chordCount < tokens.length && isChordToken(normalizeOcrChordToken(tokens[chordCount]))) {
+          chordCount++;
+        }
+        if (chordCount >= 1 && chordCount < tokens.length) {
+          const rest = tokens.slice(chordCount).join(' ');
+          if (/[\u0E00-\u0E7F]/.test(rest)) {
+            splitLines.push(tokens.slice(0, chordCount).join(' '));
+            splitLines.push(rest);
+            continue;
+          }
+        }
+      }
+      splitLines.push(line);
+    }
+
+    // Pass 2: When Typhoon OCR collapses multi-space chord lines to single spaces
+    // (e.g. "G D/F# Em7 Bm7" above a long Thai lyric), spread chords proportionally across the lyric width
+    const out = [];
+    for (let i = 0; i < splitLines.length; i++) {
+      const cur = splitLines[i];
+      const next = i + 1 < splitLines.length ? splitLines[i + 1] : '';
+      const curTrim = cur.trim();
+      const nextTrim = next.trim();
+      if (
+        curTrim &&
+        nextTrim &&
+        !/[|]/.test(curTrim) &&
+        !/\s{2,}/.test(curTrim) &&
+        classifyTextLine(curTrim) === 'chords' &&
+        classifyTextLine(nextTrim) === 'lyrics'
+      ) {
+        const chordTokens = curTrim.split(/\s+/).filter(Boolean);
+        const lyricLen = nextTrim.length;
+        if (chordTokens.length >= 2 && lyricLen > curTrim.length + 6) {
+          let spaced = '';
+          for (let c = 0; c < chordTokens.length; c++) {
+            const targetPos = Math.round((c * lyricLen) / chordTokens.length);
+            if (spaced.length < targetPos) {
+              spaced += ' '.repeat(targetPos - spaced.length);
+            } else if (spaced.length > 0) {
+              spaced += ' ';
+            }
+            spaced += chordTokens[c];
+          }
+          out.push(spaced);
+          continue;
+        }
+      }
+      out.push(cur);
+    }
+    return out.join('\n');
+  }
+
+  function parseTyphoonOcrResponse(rawContent, modelUsed) {
+    const plainText = extractPlainTextFromTyphoonOutput(rawContent);
+    if (!plainText || !plainText.trim()) {
+      throw new Error('Typhoon OCR returned empty text');
+    }
+    const normalizedText = normalizeTyphoonChordLines(plainText);
+    const aligned = parseRawTextToAlignedSheet(normalizedText);
+    const rawCp = aligned.chordpro_content || aligned.chordPro || normalizedText;
+    const cleanedCp = cleanOcrArtifacts(rawCp);
+    const chords = uniqueChords(extractChordsFromText(cleanedCp));
+    const origKey = aligned.originalKey || detectOriginalKey(chords, cleanedCp) || 'C';
+    return {
+      title: aligned.title || '',
+      artist: aligned.artist || '',
+      original_key: origKey,
+      chordpro_content: cleanedCp,
+      rawOcrText: plainText,
+      modelUsed: modelUsed || 'typhoon-ocr'
+    };
+  }
+
+  async function testVisionConnection(cfgInput) {
+    const cfg = Object.assign({}, getVisionConfig(), cfgInput || {});
+    const apiKey = String(cfg.apiKey || '').trim();
+    let provider = cfg.provider || 'auto';
+    if (provider === 'auto') {
+      provider = apiKey.startsWith('sk-') ? 'openai' : (apiKey ? 'gemini' : 'auto');
+    }
+    if (!apiKey) {
+      return { ok: false, provider: provider, message: 'กรุณาใส่ API Key ก่อนทดสอบ' };
+    }
+
+    try {
+      if (provider === 'gemini') {
+        const model = (cfg.model && /^gemini/i.test(cfg.model) && cfg.model !== 'gemini-3.8-flash')
+          ? cfg.model : 'gemini-2.5-flash';
+        const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+          encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
+        const res = await fetchWithTimeout(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
+            generationConfig: { maxOutputTokens: 16, temperature: 0 }
+          })
+        }, 15000);
+        if (res.ok) {
+          return { ok: true, provider: 'gemini', model: model, message: 'เชื่อมต่อ Google Gemini (' + model + ') สำเร็จ ✔' };
+        }
+        const errTxt = await res.text();
+        return { ok: false, provider: 'gemini', model: model, message: 'Gemini HTTP ' + res.status + ': ' + errTxt.slice(0, 160) };
+      }
+
+      if (provider === 'typhoon') {
+        const res = await fetchWithTimeout('https://api.opentyphoon.ai/v1/models', {
+          method: 'GET',
+          headers: { Authorization: 'Bearer ' + apiKey }
+        }, 15000);
+        if (res.ok) {
+          return { ok: true, provider: 'typhoon', model: 'typhoon-ocr', message: 'เชื่อมต่อ OpenTyphoon OCR (typhoon-ocr) สำเร็จ ✔' };
+        }
+        const errTxt = await res.text();
+        return { ok: false, provider: 'typhoon', message: 'OpenTyphoon HTTP ' + res.status + ': ' + errTxt.slice(0, 160) };
+      }
+
+      if (provider === 'openai') {
+        const res = await fetchWithTimeout('https://api.openai.com/v1/models', {
+          method: 'GET',
+          headers: { Authorization: 'Bearer ' + apiKey }
+        }, 15000);
+        if (res.ok) {
+          return { ok: true, provider: 'openai', model: cfg.model || 'gpt-4o-mini', message: 'เชื่อมต่อ OpenAI Vision สำเร็จ ✔' };
+        }
+        const errTxt = await res.text();
+        return { ok: false, provider: 'openai', message: 'OpenAI HTTP ' + res.status + ': ' + errTxt.slice(0, 160) };
+      }
+
+      return { ok: false, provider: provider, message: 'โหมดนี้ไม่ต้องทดสอบ API Key' };
+    } catch (err) {
+      return { ok: false, provider: provider, message: (err && err.message) ? err.message : String(err) };
+    }
+  }
+
   async function invokeDirectVisionApi(cfg, systemPrompt, base64Data, mimeType) {
     if (cfg.provider === 'gemini') {
-      const preferred = (cfg.model && cfg.model !== 'gemini-3.8-flash') ? cfg.model : 'gemini-2.5-flash';
+      const preferred = (cfg.model && /^gemini/i.test(cfg.model) && cfg.model !== 'gemini-3.8-flash')
+        ? cfg.model : 'gemini-2.5-flash';
       const modelsToTry = [
         preferred,
         'gemini-2.5-flash',
-        'gemini-2.0-flash',
-        'gemini-1.5-flash'
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash'
       ].filter(function (m, i, arr) { return m && arr.indexOf(m) === i; });
 
       let lastErr = null;
@@ -1605,10 +1898,11 @@
 
               const genConfig = {
                 temperature: 0.1,
+                maxOutputTokens: 8192,
                 responseMimeType: 'application/json'
               };
-              if (withThinking && model.includes('2.5')) {
-                genConfig.thinkingConfig = { thinkingBudget: 512 };
+              if (model.includes('2.5')) {
+                genConfig.thinkingConfig = { thinkingBudget: withThinking ? 512 : 0 };
               }
 
               const res = await fetchWithTimeout(url, {
@@ -1644,6 +1938,9 @@
               console.warn('[Gemini API ' + model + ' (thinking:' + withThinking + ', attempt:' + (attempt + 1) + ') error ' + res.status + ']: ' + errBody.slice(0, 150));
               lastErr = new Error('Gemini API error (' + res.status + ' on ' + model + '): ' + errBody.slice(0, 180));
 
+              if (res.status === 401 || res.status === 403) {
+                throw lastErr;
+              }
               if (res.status === 404 || res.status === 400) {
                 break;
               }
@@ -1654,6 +1951,9 @@
               break;
             } catch (e) {
               lastErr = e;
+              if (e && /401|403/.test(String(e.message || ''))) {
+                throw e;
+              }
               if (attempt === 0) {
                 await delayMs(600);
                 continue;
@@ -1717,6 +2017,90 @@
       }
     }
 
+    if (cfg.provider === 'typhoon') {
+      const preferred = (cfg.model && /^typhoon/i.test(cfg.model) && cfg.model !== 'typhoon-ocr-v2') ? cfg.model : 'typhoon-ocr';
+      const modelsToTry = [
+        preferred,
+        'typhoon-ocr',
+        'typhoon-ocr-v1.5'
+      ].filter(function (m, i, arr) { return m && arr.indexOf(m) === i; });
+
+      let lastTyphoonErr = null;
+      const endpoint = (cfg.baseUrl || 'https://api.opentyphoon.ai/v1').replace(/\/+$/, '') + '/chat/completions';
+
+      for (let mi = 0; mi < modelsToTry.length; mi++) {
+        const model = modelsToTry[mi];
+        const isV2 = /v2|ocr2/i.test(model);
+        const promptText = isV2 ? TYPHOON_OCR_V2_PROMPT : TYPHOON_OCR_V15_PROMPT;
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const res = await fetchWithTimeout(endpoint, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + cfg.apiKey
+              },
+              body: JSON.stringify({
+                model: model,
+                temperature: 0.0,
+                max_tokens: 4096,
+                messages: [
+                  {
+                    role: 'user',
+                    content: [
+                      {
+                        type: 'image_url',
+                        image_url: {
+                          url: 'data:' + (mimeType || 'image/png') + ';base64,' + base64Data
+                        }
+                      },
+                      { type: 'text', text: promptText }
+                    ]
+                  }
+                ]
+              })
+            }, 60000);
+
+            if (res.ok) {
+              const data = await res.json();
+              const txt = data && data.choices && data.choices[0] && data.choices[0].message
+                ? data.choices[0].message.content : '';
+              return parseTyphoonOcrResponse(txt, model);
+            }
+
+            const errBody = await res.text();
+            console.warn('[Typhoon OCR ' + model + ' (attempt:' + (attempt + 1) + ') error ' + res.status + ']: ' + errBody.slice(0, 180));
+            lastTyphoonErr = new Error('Typhoon OCR API error (' + res.status + ' on ' + model + '): ' + errBody.slice(0, 180));
+
+            if (res.status === 401 || res.status === 403) {
+              throw lastTyphoonErr;
+            }
+            if (res.status === 404 || res.status === 400) {
+              break; // Try next fallback model
+            }
+            if ((res.status === 429 || res.status === 503 || res.status >= 500) && attempt === 0) {
+              await delayMs(900);
+              continue;
+            }
+            break;
+          } catch (err) {
+            lastTyphoonErr = err;
+            if (err && /401|403/.test(String(err.message || ''))) {
+              throw err;
+            }
+            if (attempt === 0) {
+              await delayMs(700);
+              continue;
+            }
+            break;
+          }
+        }
+      }
+
+      throw lastTyphoonErr || new Error('Typhoon OCR API failed');
+    }
+
     return null;
   }
 
@@ -1743,27 +2127,37 @@
 
     if (!(typeof Blob !== 'undefined' && imageBlob instanceof Blob)) return null;
 
-    const preparedBlob = await optimizeImageBlobForVision(imageBlob);
-    const base64 = await blobToBase64(preparedBlob);
-    const mimeType = preparedBlob.type || 'image/png';
-
-    // 2) Direct Gemini / OpenAI Vision API if user configured an API key
+    // 2) Direct Gemini / OpenAI / Typhoon OCR API if user configured an API key
     const trimmedKey = (cfg.apiKey || '').trim();
     const effectiveProvider = (cfg.provider === 'auto' || !cfg.provider)
       ? (trimmedKey.startsWith('sk-') ? 'openai' : (trimmedKey ? 'gemini' : 'auto'))
       : cfg.provider;
 
-    if (trimmedKey && (effectiveProvider === 'gemini' || effectiveProvider === 'openai')) {
+    const preparedBlob = effectiveProvider === 'typhoon'
+      ? await optimizeImageBlobForTyphoon(imageBlob)
+      : await optimizeImageBlobForVision(imageBlob);
+    const base64 = await blobToBase64(preparedBlob);
+    const mimeType = preparedBlob.type || 'image/png';
+
+    if (trimmedKey && (effectiveProvider === 'gemini' || effectiveProvider === 'openai' || effectiveProvider === 'typhoon')) {
       const rawModel = String(cfg.model || '').trim();
-      const matchedModel = effectiveProvider === 'openai'
-        ? (rawModel && !/^gemini/i.test(rawModel) ? rawModel : 'gpt-4o-mini')
-        : (rawModel && !/^gpt-/i.test(rawModel) ? rawModel : 'gemini-2.5-flash');
+      let matchedModel = 'gemini-2.5-flash';
+      if (effectiveProvider === 'typhoon') {
+        matchedModel = (rawModel && /^typhoon/i.test(rawModel) && rawModel !== 'typhoon-ocr-v2') ? rawModel : 'typhoon-ocr';
+      } else if (effectiveProvider === 'openai') {
+        matchedModel = (rawModel && !/^(?:gemini|typhoon)/i.test(rawModel)) ? rawModel : 'gpt-4o-mini';
+      } else {
+        matchedModel = (rawModel && !/^(?:gpt-|typhoon)/i.test(rawModel)) ? rawModel : 'gemini-2.5-flash';
+      }
       const activeCfg = Object.assign({}, cfg, {
         provider: effectiveProvider,
         apiKey: trimmedKey,
         model: matchedModel
       });
-      context.onProgress('กำลังส่งภาพให้ Vision AI (' + (effectiveProvider === 'gemini' ? 'Gemini Flash' : 'OpenAI') + ') แกะเป็น ChordPro...', 45);
+      const providerLabel = effectiveProvider === 'typhoon'
+        ? 'Typhoon OCR'
+        : (effectiveProvider === 'gemini' ? 'Gemini Flash' : 'OpenAI');
+      context.onProgress('กำลังส่งภาพให้ ' + providerLabel + ' แกะเป็น ChordPro...', 45);
       try {
         return await invokeDirectVisionApi(activeCfg, context.systemPrompt, base64, mimeType);
       } catch (directErr) {
@@ -1786,7 +2180,8 @@
           const invokePromise = sb.functions.invoke('parse-chord-image', {
             body: {
               imageBase64: base64,
-              model: cfg.model || 'gemini-2.5-flash',
+              provider: effectiveProvider !== 'auto' ? effectiveProvider : undefined,
+              model: cfg.model || (effectiveProvider === 'typhoon' ? 'typhoon-ocr' : 'gemini-2.5-flash'),
               mimeType: mimeType,
               sourceDomain: context.sourceDomain,
               song_title: (context.song && context.song.title) || '',
@@ -2931,6 +3326,11 @@
     fetchImageBlob: fetchImageBlob,
     parseChordImage: parseChordImage,
     parseImageToChords: parseChordImage, // Alias for app.js OCR modal
+    testVisionConnection: testVisionConnection,
+    TYPHOON_OCR_V2_PROMPT: TYPHOON_OCR_V2_PROMPT,
+    parseTyphoonOcrElements: parseTyphoonOcrElements,
+    extractPlainTextFromTyphoonOutput: extractPlainTextFromTyphoonOutput,
+    parseTyphoonOcrResponse: parseTyphoonOcrResponse,
 
     // Persistence / DB cache
     getCachedParsedChord: getCachedParsedChord,

@@ -730,18 +730,31 @@
       const visionCfg = (Parser && typeof Parser.getVisionConfig === 'function')
         ? Parser.getVisionConfig()
         : null;
+      const hasActiveVisionKey = Boolean(
+        visionCfg &&
+        visionCfg.provider !== 'ocr' &&
+        visionCfg.apiKey &&
+        String(visionCfg.apiKey).trim()
+      );
+      const isStaleFallbackCache = Boolean(
+        parsedData &&
+        !parsedData.is_verified &&
+        !(currentSong && currentSong.is_verified) &&
+        (parsedData.isFallbackOcr || parsedData.source === 'fallback-ocr') &&
+        hasActiveVisionKey
+      );
       const shouldAutoParse = Boolean(
         visionCfg &&
         visionCfg.autoParseOnOpen !== false &&
         currentSong &&
         hasSongImages(currentSong) &&
-        !parsedData
+        (!parsedData || isStaleFallbackCache)
       );
 
       if (shouldAutoParse) {
         setTimeout(function () {
-          if (!destroyed && !parsedData && !isParsing && currentSong === song) {
-            triggerParse(false, true);
+          if (!destroyed && (!parsedData || isStaleFallbackCache) && !isParsing && currentSong === song) {
+            triggerParse(isStaleFallbackCache, true);
           }
         }, 150);
       }
