@@ -642,8 +642,31 @@
     return 0.85;
   }
 
+  let cachedMeasureCtx = null;
+  function getThaiMeasureCtx() {
+    if (cachedMeasureCtx !== null) return cachedMeasureCtx || null;
+    try {
+      if (typeof document !== 'undefined') {
+        const c = document.createElement('canvas');
+        const ctx = c.getContext('2d');
+        if (ctx && typeof ctx.measureText === 'function') {
+          ctx.font = '14px Tahoma, "Cordia New", "Sarabun", "Noto Sans Thai", sans-serif';
+          cachedMeasureCtx = ctx;
+          return ctx;
+        }
+      }
+    } catch (_e) {}
+    cachedMeasureCtx = false;
+    return null;
+  }
+
   function measureProportionalVisualWidth(str) {
     if (!str) return 0;
+    const mCtx = getThaiMeasureCtx();
+    if (mCtx) {
+      const px = mCtx.measureText(str).width;
+      if (px > 0) return px / 8.2; // normalize ~14px Tahoma consonant width (~8.2px) to ~1.0 unit
+    }
     let total = 0;
     for (let i = 0; i < str.length; i++) {
       total += getThaiCharVisualWidth(str[i]);
@@ -654,6 +677,32 @@
   function proportionalFracToStringIndex(str, frac) {
     if (!str || frac <= 0) return 0;
     if (frac >= 1) return str.length;
+
+    const mCtx = getThaiMeasureCtx();
+    if (mCtx) {
+      const totalPx = mCtx.measureText(str).width;
+      if (totalPx > 0) {
+        const targetPx = frac * totalPx;
+        let idx = 0;
+        let prevPx = 0;
+        while (idx < str.length) {
+          let nextIdx = idx + 1;
+          while (nextIdx < str.length && THAI_COMBINING_RE.test(str[nextIdx])) {
+            nextIdx++;
+          }
+          const curPx = mCtx.measureText(str.slice(0, nextIdx)).width;
+          if (curPx >= targetPx) {
+            // Pick closer boundary between idx and nextIdx
+            idx = (targetPx - prevPx) <= (curPx - targetPx) ? idx : nextIdx;
+            break;
+          }
+          prevPx = curPx;
+          idx = nextIdx;
+        }
+        return snapIndexToThaiSyllableStart(str, idx, 2);
+      }
+    }
+
     const totalW = measureProportionalVisualWidth(str);
     if (totalW <= 0) return 0;
     const targetW = frac * totalW;
@@ -936,6 +985,824 @@
     }
 
     return out.join('\n').trim();
+  }
+
+  /* ============================================================================
+   * 3.5) Pixel-Exact Chord-Blob Realignment Engine (Computer Vision Lock-On)
+   * Directly measures exact ink X-coordinates of every chord blob & every
+   * space-separated Thai lyric chunk from the chord sheet image pixels,
+   * eliminating LLM horizontal drift & Typhoon OCR whitespace collapse.
+   * ============================================================================ */
+
+  function getInkBlobsFromColMask(colHas, x0, x1, maxGapPx) {
+    const blobs = [];
+    let x = x0;
+    while (x <= x1) {
+      if (colHas[x]) {
+        const bx0 = x;
+        let bx1 = x;
+        x++;
+        while (x <= x1) {
+          if (colHas[x]) {
+            bx1 = x;
+            x++;
+          } else {
+            let nx = x;
+            while (nx <= x1 && !colHas[nx] && (nx - x) < maxGapPx) nx++;
+            if (nx <= x1 && colHas[nx]) {
+              x = nx;
+            } else {
+              break;
+            }
+          }
+        }
+        blobs.push([bx0, bx1]);
+      } else {
+        x++;
+      }
+    }
+    return blobs;
+  }
+
+  function extractPixelChordLyricPairs(imageData) {
+    if (!imageData || !imageData.width || !imageData.height || !imageData.data) return [];
+    const w = imageData.width;
+    const h = imageData.height;
+    const data = imageData.data;
+
+    // Sample 4 corners to detect light vs dark background
+    const samplePts = [
+      [1, 1],
+      [Math.max(1, w - 2), 1],
+      [1, Math.max(1, h - 2)],
+      [Math.max(1, w - 2), Math.max(1, h - 2)]
+    ];
+    let bgLumaSum = 0;
+    for (let s = 0; s < samplePts.length; s++) {
+      const idx = (samplePts[s][1] * w + samplePts[s][0]) * 4;
+      bgLumaSum += 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    }
+    const isDarkBg = (bgLumaSum / samplePts.length) < 120;
+
+    // Binary ink projection per row (luma < 145 cleanly strips pastel watermarks!)
+    const rowCounts = new Int32Array(h);
+    const inkMask = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      let cnt = 0;
+      const rowOff = y * w;
+      for (let x = 0; x < w; x++) {
+        const p = (rowOff + x) * 4;
+        const luma = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+        const isInk = isDarkBg ? (luma > 130) : (luma < 145);
+        if (isInk) {
+          inkMask[rowOff + x] = 1;
+          cnt++;
+        }
+      }
+      rowCounts[y] = cnt;
+    }
+
+    // Split on near-empty rows (<= 2 ink pixels) so a single touching Thai tone mark doesn't fuse two lines
+    const emptyRowMaxInk = Math.max(1, Math.min(3, Math.round(w * 0.003)));
+    const rawBands = [];
+    let y = 0;
+    while (y < h) {
+      if (rowCounts[y] > emptyRowMaxInk) {
+        const y0 = y;
+        while (y < h && rowCounts[y] > emptyRowMaxInk) y++;
+        rawBands.push([y0, y - 1]);
+      } else {
+        y++;
+      }
+    }
+
+    // Estimate median single-row height for scale-invariant diacritic merging & tall-band splitting
+    const mainHeights = rawBands
+      .map(function (b) { return b[1] - b[0] + 1; })
+      .filter(function (bh) { return bh >= 7 && bh <= 30; })
+      .sort(function (a, b) { return a - b; });
+    const medianH = mainHeights.length ? mainHeights[Math.floor(mainHeights.length / 2)] : 12;
+
+    // Split any fused tall band (> 1.75 * medianH) at its deepest horizontal ink valley
+    const splitBands = [];
+    for (let i = 0; i < rawBands.length; i++) {
+      const stack = [rawBands[i]];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        const bh = cur[1] - cur[0] + 1;
+        if (bh > Math.round(medianH * 1.75)) {
+          const margin = Math.max(5, Math.round(medianH * 0.45));
+          let minVal = Infinity;
+          let minY = -1;
+          for (let yy = cur[0] + margin; yy <= cur[1] - margin; yy++) {
+            if (rowCounts[yy] < minVal) {
+              minVal = rowCounts[yy];
+              minY = yy;
+            }
+          }
+          // Compute peak ink in band to verify this is a real valley
+          let maxVal = 0;
+          for (let yy = cur[0]; yy <= cur[1]; yy++) {
+            if (rowCounts[yy] > maxVal) maxVal = rowCounts[yy];
+          }
+          if (minY > cur[0] && minY < cur[1] && minVal <= Math.max(8, Math.round(maxVal * 0.22))) {
+            stack.push([minY + 1, cur[1]]);
+            stack.push([cur[0], minY - 1]);
+            continue;
+          }
+        }
+        splitBands.push(cur);
+      }
+    }
+    splitBands.sort(function (a, b) { return a[0] - b[0]; });
+
+    const diacriticMaxH = Math.max(4, Math.round(medianH * 0.36));
+    const diacriticMaxGap = Math.max(3, Math.round(medianH * 0.26));
+
+    // Merge tiny floating Thai upper-vowel / tone-mark slivers into adjacent main band
+    const bands = [];
+    let bi = 0;
+    while (bi < splitBands.length) {
+      const y0 = splitBands[bi][0];
+      const y1 = splitBands[bi][1];
+      const bh = y1 - y0 + 1;
+      if (bh <= diacriticMaxH && bi + 1 < splitBands.length) {
+        const nextGap = splitBands[bi + 1][0] - y1;
+        const nextH = splitBands[bi + 1][1] - splitBands[bi + 1][0] + 1;
+        if (nextGap <= diacriticMaxGap && nextH >= Math.max(6, Math.round(medianH * 0.5))) {
+          splitBands[bi + 1][0] = y0;
+          bi++;
+          continue;
+        }
+      }
+      if (bh <= diacriticMaxH && bands.length > 0 && (y0 - bands[bands.length - 1][1]) <= diacriticMaxGap) {
+        bands[bands.length - 1][1] = y1;
+        bi++;
+        continue;
+      }
+      if (bh >= Math.max(5, Math.round(medianH * 0.42))) {
+        bands.push([y0, y1]);
+      }
+      bi++;
+    }
+
+    // Compute horizontal column projection for each band
+    const bandObjs = [];
+    for (let i = 0; i < bands.length; i++) {
+      const y0 = bands[i][0];
+      const y1 = bands[i][1];
+      const colHas = new Uint8Array(w);
+      let x0 = w;
+      let x1 = -1;
+      let inkCols = 0;
+      for (let yy = y0; yy <= y1; yy++) {
+        const off = yy * w;
+        for (let x = 0; x < w; x++) {
+          if (inkMask[off + x]) {
+            if (!colHas[x]) {
+              colHas[x] = 1;
+              inkCols++;
+            }
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+          }
+        }
+      }
+      if (x1 < x0 || inkCols < 4) continue;
+      const span = Math.max(1, x1 - x0 + 1);
+      bandObjs.push({
+        y0: y0,
+        y1: y1,
+        h: y1 - y0 + 1,
+        x0: x0,
+        x1: x1,
+        span: span,
+        inkCols: inkCols,
+        density: inkCols / span,
+        colHas: colHas
+      });
+    }
+
+    // Pair (chordBand, lyricBand) based on vertical proximity & horizontal density contrast
+    const pairs = [];
+    for (let i = 0; i < bandObjs.length - 1; i++) {
+      const top = bandObjs[i];
+      const bot = bandObjs[i + 1];
+      const vGap = bot.y0 - top.y1;
+      const maxPairGap = Math.max(14, Math.round(bot.h * 1.25));
+      const isChordDensity = top.density < 0.56 || (bot.density - top.density >= 0.14 && top.density < 0.66);
+      const isLyricWide = bot.span >= Math.max(36, Math.round(w * 0.12)) && bot.density >= 0.46;
+      const heightRatioOk = top.h <= bot.h * 1.4 && bot.h <= top.h * 2.2;
+
+      if (vGap >= 0 && vGap <= maxPairGap && isChordDensity && isLyricWide && heightRatioOk) {
+        pairs.push({ chordBand: top, lyricBand: bot });
+        i++; // consume both bands
+      }
+    }
+
+    return pairs;
+  }
+
+  function findExactChordBlobsForCount(chordBand, targetCount) {
+    if (!chordBand || targetCount <= 0) return null;
+    const h = Math.max(8, chordBand.h);
+    const multipliers = [0.38, 0.48, 0.30, 0.58, 0.68, 0.24, 0.82, 1.0, 1.25, 0.18];
+    const tried = new Set();
+    let defaultBlobs = null;
+    for (let i = 0; i < multipliers.length; i++) {
+      const gap = Math.max(2, Math.round(h * multipliers[i]));
+      if (tried.has(gap)) continue;
+      tried.add(gap);
+      const blobs = getInkBlobsFromColMask(chordBand.colHas, chordBand.x0, chordBand.x1, gap);
+      if (i === 0) defaultBlobs = blobs;
+      if (blobs.length === targetCount) {
+        return blobs;
+      }
+    }
+    return null;
+  }
+
+  function getDefaultChordBlobs(chordBand) {
+    if (!chordBand) return [];
+    const gap = Math.max(3, Math.round(Math.max(8, chordBand.h) * 0.38));
+    return getInkBlobsFromColMask(chordBand.colHas, chordBand.x0, chordBand.x1, gap);
+  }
+
+  function projectChordBlobToLyricIndex(chordBlob, lyricBand, lyricText, textChunks, pixelChunks, minStrIdx) {
+    const cx = chordBlob[0]; // Exact LEFT edge pixel of the chord ink
+    const trailingMargin = Math.max(6, Math.round(lyricBand.h * 0.6));
+
+    if (cx > lyricBand.x1 + trailingMargin) {
+      return { strIdx: lyricText.length, trailing: true };
+    }
+
+    let rawIdx = -1;
+
+    // Mode A: Exact space-separated phrase chunk match (pixelChunks.length === textChunks.length)
+    if (pixelChunks && textChunks && pixelChunks.length === textChunks.length && textChunks.length > 0) {
+      if (cx <= pixelChunks[0][0]) {
+        rawIdx = textChunks[0].start;
+      } else {
+        for (let p = 0; p < pixelChunks.length; p++) {
+          const pc = pixelChunks[p];
+          const tc = textChunks[p];
+          if (cx >= pc[0] && cx <= pc[1]) {
+            const localFrac = (cx - pc[0]) / Math.max(1, pc[1] - pc[0]);
+            const localIdx = proportionalFracToStringIndex(tc.text, localFrac);
+            rawIdx = tc.start + localIdx;
+            break;
+          }
+          if (p + 1 < pixelChunks.length) {
+            const nextPc = pixelChunks[p + 1];
+            if (cx > pc[1] && cx < nextPc[0]) {
+              const distToPrev = cx - pc[1];
+              const distToNext = nextPc[0] - cx;
+              rawIdx = distToNext <= distToPrev + 3
+                ? textChunks[p + 1].start
+                : (tc.start + proportionalFracToStringIndex(tc.text, 0.92));
+              break;
+            }
+          }
+        }
+        if (rawIdx < 0) {
+          const lastTc = textChunks[textChunks.length - 1];
+          rawIdx = lastTc.start + proportionalFracToStringIndex(lastTc.text, 0.95);
+        }
+      }
+    } else {
+      // Mode B: Full-line proportional Thai projection
+      const frac = Math.max(0, Math.min(1, (cx - lyricBand.x0) / Math.max(1, lyricBand.x1 - lyricBand.x0)));
+      rawIdx = proportionalFracToStringIndex(lyricText, frac);
+    }
+
+    let snapped = snapIndexToThaiSyllableStart(lyricText, rawIdx, 2);
+    if (snapped < minStrIdx) {
+      snapped = Math.min(lyricText.length, minStrIdx);
+    }
+    return { strIdx: snapped, trailing: false };
+  }
+
+  /**
+   * Re-aligns every chord on every lyric line in `chordProText` directly against
+   * the actual chord-ink pixel X-coordinates from `imageData`.
+   * Safely skips any line whose chord count does not cleanly match a pixel row pair.
+   */
+  function realignChordProFromImagePixels(chordProText, imageData) {
+    const emptyStats = { totalLyricChordLines: 0, realignedLines: 0, totalChords: 0, realignedChords: 0, pixelPairsFound: 0 };
+    if (!chordProText || !imageData) {
+      return { chordpro_content: String(chordProText || ''), stats: emptyStats };
+    }
+
+    const pixelPairs = extractPixelChordLyricPairs(imageData);
+    emptyStats.pixelPairsFound = pixelPairs.length;
+    if (pixelPairs.length === 0) {
+      return { chordpro_content: String(chordProText), stats: emptyStats };
+    }
+
+    const lines = String(chordProText).replace(/\r\n/g, '\n').split('\n');
+    const chordLyricIndices = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      const trimmed = raw.trim();
+      if (!trimmed || CHORDPRO_COMMENT_RE.test(trimmed)) continue;
+      if (/^\[[^\[\]]+\](?:\s*(?:x\d+|\(\d+x\)))?$/i.test(trimmed)) continue;
+
+      const chordsInLine = [];
+      let lyricOnly = '';
+      const re = /\[([^\[\]]+)\]/g;
+      let lastIdx = 0;
+      let m;
+      while ((m = re.exec(raw)) !== null) {
+        lyricOnly += raw.slice(lastIdx, m.index);
+        const norm = normalizeOcrChordToken(m[1].trim());
+        if (isChordToken(norm)) {
+          chordsInLine.push(norm);
+        } else {
+          lyricOnly += m[0];
+        }
+        lastIdx = re.lastIndex;
+      }
+      lyricOnly += raw.slice(lastIdx);
+      const cleanLyric = lyricOnly.replace(/\s+$/, '');
+      if (chordsInLine.length > 0 && cleanLyric.trim().length > 0 && /[\u0E00-\u0E7FA-Za-z]/.test(cleanLyric)) {
+        chordLyricIndices.push({
+          lineIdx: i,
+          chords: chordsInLine,
+          lyric: cleanLyric
+        });
+      }
+    }
+
+    emptyStats.totalLyricChordLines = chordLyricIndices.length;
+    for (let i = 0; i < chordLyricIndices.length; i++) {
+      emptyStats.totalChords += chordLyricIndices[i].chords.length;
+    }
+
+    if (chordLyricIndices.length === 0) {
+      return { chordpro_content: String(chordProText), stats: emptyStats };
+    }
+
+    // Sequentially match each ChordPro lyric line to its corresponding pixel (chordBand, lyricBand) pair
+    let pairCursor = 0;
+    for (let li = 0; li < chordLyricIndices.length && pairCursor < pixelPairs.length; li++) {
+      const entry = chordLyricIndices[li];
+      const k = entry.chords.length;
+
+      let chosenPairIdx = -1;
+      let chosenBlobs = null;
+      const maxLook = Math.min(pixelPairs.length, pairCursor + 3);
+      for (let pi = pairCursor; pi < maxLook; pi++) {
+        const blobs = findExactChordBlobsForCount(pixelPairs[pi].chordBand, k);
+        if (blobs && blobs.length === k) {
+          chosenPairIdx = pi;
+          chosenBlobs = blobs;
+          break;
+        }
+      }
+
+      // If exact count missed because OCR dropped 1 chord (e.g. 3 OCR chords vs 4 pixel blobs),
+      // still advance cursor when the immediate pixel pair has k+1 blobs and map cleanly.
+      if (chosenPairIdx < 0 && pairCursor < pixelPairs.length) {
+        const defBlobs = getDefaultChordBlobs(pixelPairs[pairCursor].chordBand);
+        if (defBlobs.length === k + 1 && k >= 2) {
+          chosenPairIdx = pairCursor;
+          // Pick k evenly distributed blobs from the k+1 blobs (preserving left & right endpoints)
+          chosenBlobs = [];
+          for (let c = 0; c < k; c++) {
+            const bIdx = Math.round((c * (defBlobs.length - 1)) / Math.max(1, k - 1));
+            chosenBlobs.push(defBlobs[bIdx]);
+          }
+        }
+      }
+
+      if (chosenPairIdx < 0 || !chosenBlobs) {
+        continue;
+      }
+
+      const pair = pixelPairs[chosenPairIdx];
+      pairCursor = chosenPairIdx + 1;
+
+      const textChunks = [];
+      const chunkRe = /\S+/g;
+      let cm;
+      while ((cm = chunkRe.exec(entry.lyric)) !== null) {
+        textChunks.push({ text: cm[0], start: cm.index, end: cm.index + cm[0].length });
+      }
+
+      const lyricBand = pair.lyricBand;
+      let pixelChunks = null;
+      const chunkGaps = [0.32, 0.26, 0.40, 0.22, 0.50];
+      for (let gi = 0; gi < chunkGaps.length; gi++) {
+        const gPx = Math.max(3, Math.round(lyricBand.h * chunkGaps[gi]));
+        const pChunks = getInkBlobsFromColMask(lyricBand.colHas, lyricBand.x0, lyricBand.x1, gPx);
+        if (pChunks.length === textChunks.length) {
+          pixelChunks = pChunks;
+          break;
+        }
+      }
+
+      const placements = [];
+      let minStrIdx = 0;
+      for (let c = 0; c < k; c++) {
+        const proj = projectChordBlobToLyricIndex(
+          chosenBlobs[c],
+          lyricBand,
+          entry.lyric,
+          textChunks,
+          pixelChunks,
+          minStrIdx
+        );
+        placements.push({
+          chord: entry.chords[c],
+          strIdx: proj.strIdx,
+          trailing: proj.trailing
+        });
+        if (!proj.trailing) {
+          minStrIdx = proj.strIdx;
+        }
+      }
+
+      let built = entry.lyric;
+      let trailingStr = '';
+      for (let p = placements.length - 1; p >= 0; p--) {
+        const pl = placements[p];
+        if (pl.trailing || pl.strIdx >= entry.lyric.length) {
+          trailingStr = ' [' + pl.chord + ']' + trailingStr;
+        } else {
+          built = built.slice(0, pl.strIdx) + '[' + pl.chord + ']' + built.slice(pl.strIdx);
+        }
+      }
+
+      lines[entry.lineIdx] = normalizeThaiLeadingVowelChords((built + trailingStr).replace(/\s+$/, ''));
+      emptyStats.realignedLines++;
+      emptyStats.realignedChords += k;
+    }
+
+    return {
+      chordpro_content: lines.join('\n'),
+      stats: emptyStats
+    };
+  }
+
+  async function realignChordProFromImageBlob(chordProText, imageBlob) {
+    if (!chordProText || !(typeof Blob !== 'undefined' && imageBlob instanceof Blob)) {
+      return { chordpro_content: String(chordProText || ''), stats: null };
+    }
+    if (typeof document === 'undefined' || typeof Image === 'undefined' || typeof URL === 'undefined') {
+      return { chordpro_content: String(chordProText), stats: null };
+    }
+    try {
+      const img = await loadBlobAsImage(imageBlob);
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (!w || !h) return { chordpro_content: String(chordProText), stats: null };
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { chordpro_content: String(chordProText), stats: null };
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const imageData = ctx.getImageData(0, 0, w, h);
+      return realignChordProFromImagePixels(chordProText, imageData);
+    } catch (_e) {
+      return { chordpro_content: String(chordProText), stats: null };
+    }
+  }
+
+  /* ============================================================================
+   * 3.6) Hybrid Per-Line Authentic Lyric Fusion, Chord-Strip Cropper & Nudger
+   * ============================================================================ */
+
+  function extractLyricsFromChordtabsHtml(html) {
+    if (!html || typeof html !== 'string') return '';
+    const m = html.match(/<div[^>]+id=["']divlyric["'][^>]*>([\s\S]*?)<\/div>\s*(?:<div|<script|<\/td|<\/section|<!--)/i)
+      || html.match(/id=["']divlyric["'][^>]*>([\s\S]{40,12000})/i);
+    if (!m) return '';
+    let body = m[1];
+    // Strip heading like <h3>เนื้อเพลง ...</h3>
+    body = body.replace(/<h[1-6][^>]*>[\s\S]*?<\/h[1-6]>/gi, '');
+    body = body
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:div|p|li)>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'");
+    const lines = body
+      .split('\n')
+      .map(function (l) { return l.replace(/\s+/g, ' ').trim(); })
+      .filter(function (l) { return l.length >= 2 && /[\u0E00-\u0E7FA-Za-z]/.test(l); });
+    return lines.join('\n');
+  }
+
+  async function fetchChordtabsLyrics(srcUrl) {
+    if (!srcUrl || !/^https?:\/\/(?:www\.)?chordtabs\.in\.th\/\d+/i.test(String(srcUrl))) {
+      return '';
+    }
+    try {
+      const res = await fetchWithTimeout(String(srcUrl), { method: 'GET' }, 3500);
+      if (!res || !res.ok) return '';
+      const html = await res.text();
+      return extractLyricsFromChordtabsHtml(html);
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function normalizeForLyricMatch(str) {
+    return String(str || '')
+      .replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '')
+      .replace(/[\s*•·.,:;!?()\[\]'"\-–—]/g, '')
+      .toLowerCase();
+  }
+
+  function bigramDiceSimilarity(a, b) {
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    if (a.length < 2 || b.length < 2) return 0;
+    const map = new Map();
+    for (let i = 0; i < a.length - 1; i++) {
+      const bg = a.slice(i, i + 2);
+      map.set(bg, (map.get(bg) || 0) + 1);
+    }
+    let hits = 0;
+    for (let i = 0; i < b.length - 1; i++) {
+      const bg = b.slice(i, i + 2);
+      const cnt = map.get(bg) || 0;
+      if (cnt > 0) {
+        hits++;
+        map.set(bg, cnt - 1);
+      }
+    }
+    return (2 * hits) / (a.length - 1 + b.length - 1);
+  }
+
+  /**
+   * Fuses 100% authentic Thai lyrics (e.g. from chordtabs `#divlyric` or song.content)
+   * into an OCR/Vision ChordPro draft, fixing OCR typos & bad spacing while preserving
+   * chord order and relative positions (ready for Pixel-Exact Lock-On).
+   */
+  function fuseAuthenticLyricsIntoChordPro(chordProText, authenticLyricsText) {
+    if (!chordProText || !authenticLyricsText) {
+      return { chordpro_content: String(chordProText || ''), replacedLines: 0 };
+    }
+    const authLines = String(authenticLyricsText)
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map(function (l) { return l.replace(/\s+/g, ' ').trim(); })
+      .filter(function (l) { return l.length >= 4 && /[\u0E00-\u0E7F]/.test(l); });
+    if (!authLines.length) {
+      return { chordpro_content: String(chordProText), replacedLines: 0 };
+    }
+
+    const authNorms = authLines.map(normalizeForLyricMatch);
+    const cpLines = String(chordProText).replace(/\r\n/g, '\n').split('\n');
+    let replacedLines = 0;
+
+    for (let i = 0; i < cpLines.length; i++) {
+      const raw = cpLines[i];
+      const trimmed = raw.trim();
+      if (!trimmed || CHORDPRO_COMMENT_RE.test(trimmed)) continue;
+      if (/^\[[^\[\]]+\](?:\s*(?:x\d+|\(\d+x\)))?$/i.test(trimmed)) continue;
+
+      const chords = [];
+      let lyricOnly = '';
+      const re = /\[([^\[\]]+)\]/g;
+      let last = 0;
+      let m;
+      while ((m = re.exec(raw)) !== null) {
+        lyricOnly += raw.slice(last, m.index);
+        const norm = normalizeOcrChordToken(m[1].trim());
+        if (isChordToken(norm)) {
+          chords.push({ chord: norm, origIdx: lyricOnly.length });
+        } else {
+          lyricOnly += m[0];
+        }
+        last = re.lastIndex;
+      }
+      lyricOnly += raw.slice(last);
+      const cleanLyric = lyricOnly.replace(/\s+$/, '');
+      if (!/[\u0E00-\u0E7F]/.test(cleanLyric)) continue;
+
+      // Preserve leading repeat marker like "* " or "** "
+      const leadMarkMatch = cleanLyric.match(/^(\*+\s+)/);
+      const leadMark = leadMarkMatch ? leadMarkMatch[1] : '';
+      const coreLyric = leadMark ? cleanLyric.slice(leadMark.length) : cleanLyric;
+      const coreNorm = normalizeForLyricMatch(coreLyric);
+      if (coreNorm.length < 4) continue;
+
+      let bestIdx = -1;
+      let bestSim = 0;
+      for (let a = 0; a < authNorms.length; a++) {
+        const sim = bigramDiceSimilarity(coreNorm, authNorms[a]);
+        if (sim > bestSim) {
+          bestSim = sim;
+          bestIdx = a;
+        }
+      }
+
+      if (bestIdx >= 0 && bestSim >= 0.52) {
+        const authTarget = leadMark + authLines[bestIdx];
+        if (chords.length === 0) {
+          cpLines[i] = authTarget;
+          replacedLines++;
+          continue;
+        }
+        const oldW = Math.max(1, measureProportionalVisualWidth(cleanLyric));
+        const placements = [];
+        let minIdx = 0;
+        for (let c = 0; c < chords.length; c++) {
+          const frac = Math.max(0, Math.min(1, measureProportionalVisualWidth(cleanLyric.slice(0, chords[c].origIdx)) / oldW));
+          const isTrailing = chords[c].origIdx >= cleanLyric.length;
+          if (isTrailing) {
+            placements.push({ chord: chords[c].chord, strIdx: authTarget.length, trailing: true });
+          } else {
+            let mapped = proportionalFracToStringIndex(authTarget, frac);
+            if (mapped < minIdx) mapped = Math.min(authTarget.length, minIdx);
+            placements.push({ chord: chords[c].chord, strIdx: mapped, trailing: false });
+            minIdx = mapped;
+          }
+        }
+        let built = authTarget;
+        let trailingStr = '';
+        for (let p = placements.length - 1; p >= 0; p--) {
+          const pl = placements[p];
+          if (pl.trailing || pl.strIdx >= authTarget.length) {
+            trailingStr = ' [' + pl.chord + ']' + trailingStr;
+          } else {
+            built = built.slice(0, pl.strIdx) + '[' + pl.chord + ']' + built.slice(pl.strIdx);
+          }
+        }
+        cpLines[i] = normalizeThaiLeadingVowelChords((built + trailingStr).replace(/\s+$/, ''));
+        replacedLines++;
+      }
+    }
+
+    return { chordpro_content: cpLines.join('\n'), replacedLines: replacedLines };
+  }
+
+  /**
+   * Crops ONLY the watermark-stripped chord rows from a chord sheet image into a clean
+   * numbered composite strip canvas (1:, 2:, 3:...) for ultra-high-accuracy chord-only OCR.
+   */
+  async function buildChordStripsCompositeBlob(imageBlob) {
+    if (!(typeof Blob !== 'undefined' && imageBlob instanceof Blob)) return null;
+    if (typeof document === 'undefined' || typeof Image === 'undefined' || typeof URL === 'undefined') return null;
+    try {
+      const img = await loadBlobAsImage(imageBlob);
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (!w || !h) return null;
+
+      const srcCanvas = document.createElement('canvas');
+      srcCanvas.width = w;
+      srcCanvas.height = h;
+      const srcCtx = srcCanvas.getContext('2d');
+      if (!srcCtx) return null;
+      srcCtx.fillStyle = '#ffffff';
+      srcCtx.fillRect(0, 0, w, h);
+      srcCtx.drawImage(img, 0, 0, w, h);
+
+      const imageData = srcCtx.getImageData(0, 0, w, h);
+      const pairs = extractPixelChordLyricPairs(imageData);
+      if (!pairs.length) return null;
+
+      const padY = 6;
+      const labelW = 42;
+      const scale = w < 800 ? 1.5 : 1;
+      const outW = Math.round((w + labelW) * scale);
+      let totalH = padY;
+      for (let i = 0; i < pairs.length; i++) {
+        totalH += Math.round((pairs[i].chordBand.h + padY * 2) * scale);
+      }
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = outW;
+      outCanvas.height = Math.max(40, totalH);
+      const outCtx = outCanvas.getContext('2d');
+      if (!outCtx) return null;
+
+      outCtx.fillStyle = '#ffffff';
+      outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+      outCtx.font = 'bold ' + Math.round(13 * scale) + 'px ui-monospace, monospace';
+      outCtx.textBaseline = 'middle';
+
+      let curY = padY;
+      for (let i = 0; i < pairs.length; i++) {
+        const cb = pairs[i].chordBand;
+        const sy0 = Math.max(0, cb.y0 - 2);
+        const sy1 = Math.min(h - 1, cb.y1 + 2);
+        const sh = sy1 - sy0 + 1;
+        const dh = Math.round(sh * scale);
+
+        outCtx.fillStyle = '#1d4ed8';
+        outCtx.fillText(String(i + 1) + ':', 6, curY + Math.round(dh / 2));
+        outCtx.drawImage(srcCanvas, 0, sy0, w, sh, Math.round(labelW * scale), curY, Math.round(w * scale), dh);
+        curY += dh + Math.round(padY * 2 * scale);
+      }
+
+      const outBlob = await new Promise(function (resolve) {
+        outCanvas.toBlob(function (b) { resolve(b || null); }, 'image/png');
+      });
+      return outBlob ? { blob: outBlob, stripCount: pairs.length } : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  /**
+   * Nudges a specific chord token (`lineIdx`, `chordIdx`) left (-1) or right (+1)
+   * by exactly 1 Thai syllable/word start without touching any other chord on the line.
+   */
+  function nudgeChordBySyllable(chordProText, lineIdx, chordIdx, direction) {
+    const dir = direction < 0 ? -1 : 1;
+    const lines = String(chordProText || '').replace(/\r\n/g, '\n').split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) {
+      return { chordpro_content: String(chordProText || ''), moved: false };
+    }
+
+    const raw = lines[lineIdx];
+    const chords = [];
+    let lyric = '';
+    const re = /\[([^\[\]]+)\]/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      lyric += raw.slice(last, m.index);
+      const inner = m[1].trim();
+      if (isChordToken(normalizeOcrChordToken(inner))) {
+        chords.push({ token: m[0], strIdx: lyric.length });
+      } else {
+        lyric += m[0];
+      }
+      last = re.lastIndex;
+    }
+    lyric += raw.slice(last);
+
+    if (chordIdx < 0 || chordIdx >= chords.length || !lyric.length) {
+      return { chordpro_content: String(chordProText || ''), moved: false };
+    }
+
+    const starts = getThaiSyllableStarts(lyric);
+    // Include end-of-line as a valid trailing stop
+    if (starts[starts.length - 1] !== lyric.length) {
+      starts.push(lyric.length);
+    }
+
+    const curIdx = chords[chordIdx].strIdx;
+    let targetIdx = curIdx;
+
+    if (dir < 0) {
+      for (let i = starts.length - 1; i >= 0; i--) {
+        if (starts[i] < curIdx) {
+          targetIdx = starts[i];
+          break;
+        }
+      }
+      // Do not cross previous chord
+      if (chordIdx > 0 && targetIdx < chords[chordIdx - 1].strIdx) {
+        targetIdx = chords[chordIdx - 1].strIdx;
+      }
+    } else {
+      for (let i = 0; i < starts.length; i++) {
+        if (starts[i] > curIdx) {
+          targetIdx = starts[i];
+          break;
+        }
+      }
+      // Do not cross next chord
+      if (chordIdx + 1 < chords.length && targetIdx > chords[chordIdx + 1].strIdx) {
+        targetIdx = chords[chordIdx + 1].strIdx;
+      }
+    }
+
+    if (targetIdx === curIdx) {
+      return { chordpro_content: lines.join('\n'), moved: false };
+    }
+
+    chords[chordIdx].strIdx = targetIdx;
+
+    // Reconstruct line cleanly
+    let built = lyric;
+    for (let i = chords.length - 1; i >= 0; i--) {
+      const idx = Math.max(0, Math.min(built.length, chords[i].strIdx));
+      built = built.slice(0, idx) + chords[i].token + built.slice(idx);
+    }
+
+    lines[lineIdx] = normalizeThaiLeadingVowelChords(built);
+    return {
+      chordpro_content: lines.join('\n'),
+      moved: true,
+      lineIdx: lineIdx,
+      chordIdx: chordIdx,
+      newStrIdx: targetIdx
+    };
   }
 
   const BUILTIN_OCR_CORRECTIONS = [
@@ -3813,8 +4680,19 @@
         }
 
         if (rawVisionCp) {
-          onProgress('กำลังตรวจสอบความแม่นยำ ChordPro...', 94);
-          const cleanedCp = applyLearnedCorrectionRules(rawVisionCp, memory.correctionRules);
+          onProgress('กำลังผสานเนื้อเพลงแท้และล็อกพิกเซลคอร์ด...', 94);
+          let cleanedCp = applyLearnedCorrectionRules(rawVisionCp, memory.correctionRules);
+          const authLyrics = opts.authenticLyrics
+            || (opts.song && typeof opts.song.content === 'string' && /[\u0E00-\u0E7F]/.test(opts.song.content) ? opts.song.content : '')
+            || (opts.song && opts.song.src ? await fetchChordtabsLyrics(opts.song.src) : '');
+          if (authLyrics) {
+            const fused = fuseAuthenticLyricsIntoChordPro(cleanedCp, authLyrics);
+            if (fused && fused.chordpro_content) cleanedCp = fused.chordpro_content;
+          }
+          const pixelLock = await realignChordProFromImageBlob(cleanedCp, imageBlob);
+          if (pixelLock && pixelLock.chordpro_content) {
+            cleanedCp = pixelLock.chordpro_content;
+          }
           const mono = convertChordProToMonospace(cleanedCp);
           const chords = uniqueChords(extractChordsFromText(cleanedCp));
           const origKey = String(visionJson.original_key || '').trim() || detectOriginalKey(chords, cleanedCp) || 'C';
@@ -3839,6 +4717,7 @@
             isFallbackOcr: false,
             provider: visionJson.provider || visionJson.modelUsed || 'vision-ai',
             modelUsed: visionJson.modelUsed || visionJson.provider || 'vision-ai',
+            pixelAlignmentStats: pixelLock ? pixelLock.stats : null,
             systemPromptUsed: systemPrompt,
             memoryApplied: {
               rulesCount: memory.correctionRules.length,
@@ -3869,11 +4748,22 @@
       memory: memory
     });
 
-    onProgress('กำลังแปลงเป็น ChordPro และตรวจด้วยความจำระบบ...', 94);
+    onProgress('กำลังผสานเนื้อเพลงแท้และล็อกพิกเซลคอร์ด...', 94);
     const aligned = alignOcrDataToChordSheet(ocrResult);
     const rawCp = aligned.chordpro_content || aligned.chordPro || '';
     const cleanedCp = cleanOcrArtifacts(rawCp);
-    const postLearnedCp = applyLearnedCorrectionRules(cleanedCp, memory.correctionRules);
+    let postLearnedCp = applyLearnedCorrectionRules(cleanedCp, memory.correctionRules);
+    const ocrAuthLyrics = opts.authenticLyrics
+      || (opts.song && typeof opts.song.content === 'string' && /[\u0E00-\u0E7F]/.test(opts.song.content) ? opts.song.content : '')
+      || (opts.song && opts.song.src ? await fetchChordtabsLyrics(opts.song.src) : '');
+    if (ocrAuthLyrics) {
+      const fusedOcr = fuseAuthenticLyricsIntoChordPro(postLearnedCp, ocrAuthLyrics);
+      if (fusedOcr && fusedOcr.chordpro_content) postLearnedCp = fusedOcr.chordpro_content;
+    }
+    const ocrPixelLock = await realignChordProFromImageBlob(postLearnedCp, imageBlob);
+    if (ocrPixelLock && ocrPixelLock.chordpro_content) {
+      postLearnedCp = ocrPixelLock.chordpro_content;
+    }
     const postMono = convertChordProToMonospace(postLearnedCp);
     const finalChords = uniqueChords(extractChordsFromText(postLearnedCp));
     const finalKey = aligned.originalKey || detectOriginalKey(finalChords, postLearnedCp) || 'C';
@@ -4135,6 +5025,14 @@
     measureProportionalVisualWidth: measureProportionalVisualWidth,
     buildChordProFromStructuredLines: buildChordProFromStructuredLines,
     mergeVisionSlicePayloads: mergeVisionSlicePayloads,
+    extractPixelChordLyricPairs: extractPixelChordLyricPairs,
+    realignChordProFromImagePixels: realignChordProFromImagePixels,
+    realignChordProFromImageBlob: realignChordProFromImageBlob,
+    extractLyricsFromChordtabsHtml: extractLyricsFromChordtabsHtml,
+    fetchChordtabsLyrics: fetchChordtabsLyrics,
+    fuseAuthenticLyricsIntoChordPro: fuseAuthenticLyricsIntoChordPro,
+    buildChordStripsCompositeBlob: buildChordStripsCompositeBlob,
+    nudgeChordBySyllable: nudgeChordBySyllable,
     alignOcrDataToChordSheet: alignOcrDataToChordSheet,
     parseRawTextToAlignedSheet: parseRawTextToAlignedSheet,
 

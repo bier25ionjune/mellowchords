@@ -243,6 +243,13 @@
   transform: scale(0.96);
 }
 
+.ctv-chord-pill.is-selected {
+  background: rgba(245, 158, 11, 0.34);
+  border-color: #fbbf24;
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.45);
+}
+
 /* Instrumental Progression Bar Line (e.g. [| C | G/B | Am7 | F |]) */
 .ctv-instru-line {
   display: flex;

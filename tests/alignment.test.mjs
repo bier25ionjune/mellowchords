@@ -236,3 +236,78 @@ test('mergeVisionSlicePayloads merges multi-slice Vision results in order preser
     '{comment: Verse 1}\n[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว\n{comment: Chorus}\n[G]แค่วันนี้ฉันมี[A]เธอ'
   );
 });
+
+test('realignChordProFromImagePixels fixes left-squished chords directly from RGBA image ink pixels', () => {
+  const w = 400;
+  const h = 80;
+  const data = new Uint8ClampedArray(w * h * 4);
+  // Fill white background
+  data.fill(255);
+  const fillRect = (x0, y0, x1, y1, r, g, b) => {
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const p = (y * w + x) * 4;
+        data[p] = r; data[p + 1] = g; data[p + 2] = b; data[p + 3] = 255;
+      }
+    }
+  };
+  // Light-blue watermark (must be ignored!)
+  fillRect(10, 10, 380, 70, 200, 220, 240);
+  // Chord row (y=15..24): 3 chords at x=40..50, x=155..175, x=280..295
+  fillRect(40, 15, 50, 24, 10, 10, 10);
+  fillRect(155, 15, 175, 24, 10, 10, 10);
+  fillRect(280, 15, 295, 24, 10, 10, 10);
+  // Lyric row (y=29..42): 3 space-separated Thai phrase chunks at x=40..140, x=155..260, x=275..360
+  fillRect(40, 29, 140, 42, 10, 10, 10);
+  fillRect(155, 29, 260, 42, 10, 10, 10);
+  fillRect(275, 29, 360, 42, 10, 10, 10);
+
+  // Badly squished OCR input (all 3 chords piled at the start of the line!)
+  const badCp = '[Bb]ถ้า[Gm]เธอ[F]กำลังเดินทาง รู้สึกเหน็บหนาว เมื่อไม่มีใครเคียงข้างกาย';
+  const res = Parser.realignChordProFromImagePixels(badCp, { width: w, height: h, data });
+
+  assert.equal(res.stats.pixelPairsFound, 1);
+  assert.equal(res.stats.realignedLines, 1);
+  assert.equal(
+    res.chordpro_content,
+    '[Bb]ถ้าเธอกำลังเดินทาง [Gm]รู้สึกเหน็บหนาว [F]เมื่อไม่มีใครเคียงข้างกาย'
+  );
+});
+
+test('nudgeChordBySyllable moves selected chord left/right by 1 Thai syllable without crossing neighbor chords', () => {
+  const cp = '[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว [G]เมืองนี้';
+  // Move [Bm] (line 0, chord 1) right by 1 syllable: ดั่ง -> หยุด
+  const r1 = Parser.nudgeChordBySyllable(cp, 0, 1, +1);
+  assert.equal(r1.moved, true);
+  assert.equal(r1.chordpro_content, '[Em]โอ้เวลา ดั่ง[Bm]หยุดเคลื่อนไหว [G]เมืองนี้');
+
+  // Move [Bm] back left by 1 syllable: หยุด -> ดั่ง
+  const r2 = Parser.nudgeChordBySyllable(r1.chordpro_content, 0, 1, -1);
+  assert.equal(r2.moved, true);
+  assert.equal(r2.chordpro_content, '[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว [G]เมืองนี้');
+
+  // Move [Bm] left again: ดั่ง -> ลา (in เวลา)
+  const r3 = Parser.nudgeChordBySyllable(r2.chordpro_content, 0, 1, -1);
+  assert.equal(r3.moved, true);
+  assert.equal(r3.chordpro_content, '[Em]โอ้เว[Bm]ลา ดั่งหยุดเคลื่อนไหว [G]เมืองนี้');
+});
+
+test('extractLyricsFromChordtabsHtml & fuseAuthenticLyricsIntoChordPro replace garbled OCR Thai with authentic lyrics', () => {
+  const sampleHtml = `
+    <div class="divcenter" id="divlyric">
+      <h3>เนื้อเพลง เจ้าหญิง</h3>
+      <div><span>ในคืนที่ฟ้านี้มีแต่ความมืดของดาว รู้สึกเหน็บหนาว เมื่อไม่มีใครเคียงข้างกาย</span></div>
+      <div><span>&nbsp;</span></div>
+      <div><span>อยากให้ท้องฟ้านี้มีแต่ดาวอันพร่างพราย เติมชีวิตให้มีความหมาย ด้วยใจใครสักคน</span></div>
+    </div><div class="footer"></div>
+  `;
+  const extracted = Parser.extractLyricsFromChordtabsHtml(sampleHtml);
+  assert.ok(extracted.includes('ในคืนที่ฟ้านี้มีแต่ความมืดของดาว รู้สึกเหน็บหนาว เมื่อไม่มีใครเคียงข้างกาย'));
+
+  const garbledCp = '[C]ในคืนที่ฟ้านี้มีแต่ความมืด[Ddim]ของดาว ร ู้สึกเหน็บห[Fmaj7]นาว เมือไม่มีใตรเคียงข้างกาย [G]';
+  const fused = Parser.fuseAuthenticLyricsIntoChordPro(garbledCp, extracted);
+  assert.equal(fused.replacedLines, 1);
+  assert.ok(fused.chordpro_content.includes('รู้สึกเหน็บ'), `expected fixed Thai spelling, got: ${fused.chordpro_content}`);
+  assert.ok(fused.chordpro_content.includes('เมื่อไม่มีใคร'), `expected fixed เมือ->เมื่อ, got: ${fused.chordpro_content}`);
+  assert.ok(fused.chordpro_content.includes('[C]') && fused.chordpro_content.includes('[Ddim]') && fused.chordpro_content.includes('[Fmaj7]') && fused.chordpro_content.includes('[G]'));
+});

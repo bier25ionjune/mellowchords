@@ -398,9 +398,9 @@
       const hasAnyChord = segments.some(function (s) { return !!s.chord; });
 
       if (!hasAnyChord) {
-        parsedLines.push({ type: 'lyric_only', text: rawLine });
+        parsedLines.push({ type: 'lyric_only', text: rawLine, sourceLineIdx: i });
       } else {
-        parsedLines.push({ type: 'chord_lyric', segments: segments });
+        parsedLines.push({ type: 'chord_lyric', segments: segments, sourceLineIdx: i });
       }
     }
 
@@ -496,6 +496,8 @@
       if (node.type === 'chord_lyric') {
         const lineEl = document.createElement('div');
         lineEl.className = 'ctv-line';
+        const selChord = opts.selectedChord || null;
+        let chordCounter = 0;
 
         for (let s = 0; s < node.segments.length; s++) {
           const seg = node.segments[s];
@@ -504,15 +506,20 @@
 
           const chordSlot = document.createElement('span');
           if (seg.chord) {
+            const cIdx = chordCounter++;
+            const lIdx = typeof node.sourceLineIdx === 'number' ? node.sourceLineIdx : -1;
             chordSlot.className = 'ctv-chord-slot';
             const pill = document.createElement('button');
             pill.type = 'button';
-            pill.className = 'ctv-chord-pill';
+            const isSel = selChord && selChord.lineIdx === lIdx && selChord.chordIdx === cIdx;
+            pill.className = 'ctv-chord-pill' + (isSel ? ' is-selected' : '');
             pill.dataset.chord = seg.chord;
+            pill.dataset.lineIdx = String(lIdx);
+            pill.dataset.chordIdx = String(cIdx);
             pill.textContent = seg.chord;
             if (onChordClick) {
               pill.addEventListener('click', function () {
-                onChordClick(seg.chord);
+                onChordClick(seg.chord, { lineIdx: lIdx, chordIdx: cIdx, el: pill });
               });
             }
             chordSlot.appendChild(pill);
@@ -757,6 +764,7 @@
         originalKey: state.originalKey,
         accidentalMode: state.accidentalMode,
         card: state.card,
+        selectedChord: state.selectedChord || null,
         onChordClick: opts.onChordClick
       });
     }
@@ -811,6 +819,7 @@
       if (typeof nextProps.semitones === 'number') state.semitones = clampSemitones(nextProps.semitones);
       if (typeof nextProps.accidentalMode === 'string') state.accidentalMode = nextProps.accidentalMode;
       if (typeof nextProps.showControls === 'boolean') state.showControls = nextProps.showControls;
+      if ('selectedChord' in nextProps) state.selectedChord = nextProps.selectedChord || null;
       if (typeof nextProps.card === 'boolean') state.card = nextProps.card;
       renderAll();
     }

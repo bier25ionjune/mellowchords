@@ -454,10 +454,51 @@
     editorSection.appendChild(editorHeader);
     editorSection.appendChild(editorArea);
 
-    // Live ChordTextViewer Preview Section
+    // Live ChordTextViewer Preview Section + 1-Click Syllable Nudger (← / →)
     const previewSection = el('div', 'cvm-preview-section');
     const previewHead = el('div', 'cvm-preview-head');
-    previewHead.appendChild(el('strong', 'cvm-sub-title', '👁️ พรีวิวผลลัพธ์จริง & ทดสอบปรับคีย์ (+/- 12 Semitones)'));
+    previewHead.style.display = 'flex';
+    previewHead.style.flexWrap = 'wrap';
+    previewHead.style.alignItems = 'center';
+    previewHead.style.justifyContent = 'space-between';
+    previewHead.style.gap = '8px';
+    previewHead.appendChild(el('strong', 'cvm-sub-title', '👁️ พรีวิวผลลัพธ์จริง (แตะคอร์ดเพื่อเลื่อนซ้าย/ขวาทีละ 1 พยางค์)'));
+
+    let selectedNudgeTarget = null; // { chord, lineIdx, chordIdx }
+
+    const nudgeBar = el('div', 'cvm-nudge-bar');
+    nudgeBar.style.display = 'inline-flex';
+    nudgeBar.style.alignItems = 'center';
+    nudgeBar.style.flexWrap = 'wrap';
+    nudgeBar.style.gap = '6px';
+
+    const nudgeLeftBtn = el('button', 'cvm-btn cvm-btn-secondary', '◀ พยางค์ก่อน');
+    nudgeLeftBtn.type = 'button';
+    nudgeLeftBtn.disabled = true;
+    nudgeLeftBtn.style.padding = '4px 10px';
+    nudgeLeftBtn.style.fontSize = '0.82rem';
+
+    const nudgeLabel = el('span', 'cvm-diff-chip', 'แตะคอร์ดด้านล่างเพื่อขยับ');
+    nudgeLabel.style.fontSize = '0.8rem';
+
+    const nudgeRightBtn = el('button', 'cvm-btn cvm-btn-secondary', 'พยางค์ถัดไป ▶');
+    nudgeRightBtn.type = 'button';
+    nudgeRightBtn.disabled = true;
+    nudgeRightBtn.style.padding = '4px 10px';
+    nudgeRightBtn.style.fontSize = '0.82rem';
+
+    const pixelLockBtn = el('button', 'cvm-btn cvm-btn-secondary', '📐 ล็อกพิกเซลตามรูป');
+    pixelLockBtn.type = 'button';
+    pixelLockBtn.title = 'วัดพิกัดพิกเซลคอร์ดจากรูปต้นฉบับแล้วจัดตำแหน่งใหม่ให้ตรงคำ';
+    pixelLockBtn.style.padding = '4px 10px';
+    pixelLockBtn.style.fontSize = '0.82rem';
+
+    nudgeBar.appendChild(nudgeLeftBtn);
+    nudgeBar.appendChild(nudgeLabel);
+    nudgeBar.appendChild(nudgeRightBtn);
+    nudgeBar.appendChild(pixelLockBtn);
+    previewHead.appendChild(nudgeBar);
+
     const previewMount = el('div', 'cvm-preview-mount');
     previewMount.id = 'cvmLivePreview';
 
@@ -476,7 +517,7 @@
     const footerNote = el(
       'div',
       'cvm-footer-note',
-      '💡 เมื่อกด "บันทึกและสอนระบบ" แอปจะตั้งค่า is_verified = true และสกัดจุดที่แก้ผิดเก็บลง chord_parser_memory เพื่อใช้เป็น Few-Shot ในเพลงถัดไปอัตโนมัติ'
+      '💡 แตะคอร์ดในพรีวิวแล้วกด ◀/▶ (หรือลูกศรซ้าย/ขวา) เพื่อขยับทีละ 1 พยางค์ จากนั้นกด "บันทึกและสอนระบบ" เพื่อจำไว้ใช้ถาวร'
     );
 
     const footerBtns = el('div', 'cvm-footer-btns');
@@ -501,6 +542,69 @@
     overlay.appendChild(shell);
     document.body.appendChild(overlay);
 
+    function syncNudgeUi() {
+      const hasSel = !!(selectedNudgeTarget && selectedNudgeTarget.lineIdx >= 0 && selectedNudgeTarget.chordIdx >= 0);
+      nudgeLeftBtn.disabled = !hasSel;
+      nudgeRightBtn.disabled = !hasSel;
+      nudgeLabel.textContent = hasSel
+        ? ('เลือก: [' + selectedNudgeTarget.chord + '] (บรรทัด ' + (selectedNudgeTarget.lineIdx + 1) + ')')
+        : 'แตะคอร์ดด้านล่างเพื่อขยับ';
+      if (previewInstance) {
+        previewInstance.update({
+          chordPro: editorArea.value,
+          originalKey: origKeyInput.value.trim() || 'C',
+          selectedChord: hasSel ? selectedNudgeTarget : null
+        });
+      }
+    }
+
+    function applyNudge(dir) {
+      if (!selectedNudgeTarget || typeof Parser.nudgeChordBySyllable !== 'function') return;
+      const res = Parser.nudgeChordBySyllable(
+        editorArea.value,
+        selectedNudgeTarget.lineIdx,
+        selectedNudgeTarget.chordIdx,
+        dir
+      );
+      if (res && res.moved) {
+        editorArea.value = res.chordpro_content;
+        updateDiffSummary();
+        syncNudgeUi();
+      }
+    }
+
+    nudgeLeftBtn.addEventListener('click', function () { applyNudge(-1); });
+    nudgeRightBtn.addEventListener('click', function () { applyNudge(1); });
+
+    pixelLockBtn.addEventListener('click', async function () {
+      if (typeof Parser.realignChordProFromImageBlob !== 'function') return;
+      const imgSource = imageUrl || (Array.isArray(song.images) && song.images[0]) || '';
+      if (!imgSource) {
+        onToast('ไม่พบรูปคอร์ดต้นฉบับสำหรับล็อกพิกเซล', true);
+        return;
+      }
+      pixelLockBtn.disabled = true;
+      pixelLockBtn.textContent = '⏳ กำลังวัดพิกเซล...';
+      try {
+        const blob = (typeof Blob !== 'undefined' && imgSource instanceof Blob)
+          ? imgSource
+          : await Parser.fetchImageBlob(imgSource);
+        const locked = await Parser.realignChordProFromImageBlob(editorArea.value, blob);
+        if (locked && locked.chordpro_content) {
+          editorArea.value = locked.chordpro_content;
+          selectedNudgeTarget = null;
+          handleEditorInput();
+          const st = locked.stats || {};
+          onToast('📐 ล็อกพิกเซลตรงรูปแล้ว ' + (st.realignedLines || 0) + '/' + (st.totalLyricChordLines || 0) + ' บรรทัด');
+        }
+      } catch (err) {
+        onToast('ล็อกพิกเซลไม่สำเร็จ: ' + (err && err.message ? err.message : String(err)), true);
+      } finally {
+        pixelLockBtn.disabled = false;
+        pixelLockBtn.textContent = '📐 ล็อกพิกเซลตามรูป';
+      }
+    });
+
     /* -------------------- Initialize Live Preview & Memory -------------------- */
     if (Viewer) {
       previewInstance = Viewer.createChordTextViewer({
@@ -510,7 +614,13 @@
         accidentalMode: 'auto',
         showControls: true,
         card: true,
-        onChordClick: onChordClick
+        onChordClick: function (chordName, meta) {
+          if (meta && typeof meta.lineIdx === 'number' && meta.lineIdx >= 0 && typeof meta.chordIdx === 'number') {
+            selectedNudgeTarget = { chord: chordName, lineIdx: meta.lineIdx, chordIdx: meta.chordIdx };
+            syncNudgeUi();
+          }
+          if (onChordClick) onChordClick(chordName, meta);
+        }
       });
       previewInstance.mount(previewMount);
     }
@@ -532,7 +642,8 @@
       if (previewInstance) {
         previewInstance.update({
           chordPro: editorArea.value,
-          originalKey: origKeyInput.value.trim() || 'C'
+          originalKey: origKeyInput.value.trim() || 'C',
+          selectedChord: selectedNudgeTarget
         });
       }
       updateDiffSummary();
@@ -811,7 +922,20 @@
     activeVerifyModalClose = close;
 
     function onKeyDown(e) {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') {
+        close();
+        return;
+      }
+      if (!selectedNudgeTarget) return;
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        applyNudge(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        applyNudge(1);
+      }
     }
 
     document.addEventListener('keydown', onKeyDown);
