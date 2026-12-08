@@ -18,18 +18,21 @@ const BASE_VISION_PROMPT = `You are an expert Thai music transcriber and OCR spe
 Your task is to convert the provided chord sheet image into accurate JSON containing the original key and lyrics in ChordPro format.
 
 STRICT RULES:
-1. Alignment: Place every chord in square brackets \`[Chord]\` IMMEDIATELY BEFORE the exact Thai syllable or character it sits above in the image.
-   - Example: If "G" is above the word "รัก", write \`[G]รัก\` (NOT \`[G] รัก\` unless there is an actual instrumental pause).
-2. Instrumental sections: For Intro, Solo, Interlude, or Outro, keep chords in brackets separated by spaces or bar lines, e.g., \`[| C | G/B | Am7 | F |]\`
-3. Sections: Preserve section headers clearly using \`{comment: Intro}\`, \`{comment: Verse}\`, \`{comment: Chorus}\`, etc.
+1. Inline Horizontal Alignment (CRITICAL): Look at the exact horizontal X-position of EVERY chord sitting above a lyric line, and insert \`[Chord]\` IMMEDIATELY BEFORE the exact Thai syllable/word directly underneath it.
+   - NEVER collect or dump multiple chords at the end of a lyric line (WRONG: \`[Em]โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ[Bm] [G] [A]\`).
+   - CORRECT: \`[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว [G]เมืองนี้ไม่เหงาอีกต่อไป [A]แค่วันนี้ฉันมีเธอ\`
+   - If a chord sits above a Thai word with a leading vowel (เ แ โ ใ ไ), place \`[Chord]\` before the leading vowel, e.g. \`[G]เธอ\`, \`[Em]เหมือน\`.
+   - Do NOT put an extra space between \`[Chord]\` and the Thai word unless there is a clear pause.
+2. Instrumental sections: For Intro, Instru, Solo, Interlude, or Outro, keep chords in brackets separated by bar lines, e.g., \`[| D | D | G | G |]\`
+3. Sections & Repeat Markers: Preserve section headers using \`{comment: Intro}\`, \`{comment: Instru}\`, \`{comment: Verse}\`, \`{comment: Chorus}\`, \`{comment: Outro}\`, and keep repeat markers like \`*\`, \`**\`, \`(*)\`, \`(**,*)\`.
 4. Accuracy: Pay close attention to similar-looking characters in chord sheets:
    - Distinguish \`m\` vs \`M\` (minor vs major), \`#\` vs \`b\`, \`7\` vs \`1\`, \`B\` vs \`8\`, \`F#m\` vs \`F#rn\`.
-   - Do NOT invent, guess, or autocorrect chords that are not visible in the image.
+   - Transcribe EVERY single lyric line and EVERY chord visible in the image without skipping lines or inventing chords.
 5. Output ONLY valid JSON in this exact schema:
 {
   "title": "string",
   "artist": "string",
-  "original_key": "string (e.g. C, Gm, F#)",
+  "original_key": "string (e.g. C, Gm, F#, D)",
   "chordpro_content": "string (multiline ChordPro text)"
 }
 
@@ -115,8 +118,8 @@ async function callGeminiVision(
   const modelsToTry = [
     sanitizedPreferred,
     'gemini-2.5-flash',
-    'gemini-2.0-flash',
-    'gemini-1.5-flash'
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash'
   ].filter((m, i, arr) => m && arr.indexOf(m) === i);
 
   let lastError: Error | null = null;
@@ -129,11 +132,12 @@ async function callGeminiVision(
           const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
           const genConfig: Record<string, unknown> = {
             temperature: 0.1,
+            maxOutputTokens: 8192,
             responseMimeType: 'application/json'
           };
 
-          if (withThinking && model.includes('2.5')) {
-            genConfig.thinkingConfig = { thinkingBudget: 512 };
+          if (model.includes('2.5')) {
+            genConfig.thinkingConfig = { thinkingBudget: withThinking ? 512 : 0 };
           }
 
           const res = await fetchWithTimeout(endpoint, {
