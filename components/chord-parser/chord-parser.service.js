@@ -71,9 +71,10 @@
     '   - WRONG: dumping `[Bm] [G] [A]` at the end of `โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ`',
     '   - CORRECT: `{ chord: "Em", x: 1.0, before: "", above: "โอ้" }`, `{ chord: "Bm", x: 4.6, before: "เวลา ", above: "ดั่ง" }`, `{ chord: "G", x: 9.8, before: "ไหว ", above: "เมือง" }`, `{ chord: "A", x: 14.8, before: "ไป ", above: "แค่" }`.',
     '5. Thai Vowel Rule: If a chord sits above a syllable with a leading vowel (เ แ โ ใ ไ), `above` MUST start with that leading vowel (e.g. `"เธอ"`, `"เหมือน"`, `"เวลา"`).',
-    '6. Instrumental & Sections: For Intro, Instru, Solo, Interlude, or Outro chord progressions, use `type: "instrumental"` with `text: "| D | D | G | G |"`. Preserve repeat markers like `*`, `**`, `(*)`, `(**,*)`.',
-    '7. Completeness: Transcribe EVERY single lyric line and EVERY chord visible in this image without skipping lines or inventing chords.',
-    '8. Output ONLY valid JSON in this exact schema:',
+    '6. Trailing Turnaround Chords (CRITICAL): NEVER drop or merge chords sitting at the far right end of a lyric line (e.g. `F#7sus4 F#7` or `(F#7sus4 F#7)`). Emit EVERY trailing chord as its own object in `chords[]` with `above: ""` and its ruler `x` (even when `x > x1`).',
+    '7. Instrumental & Sections: For Intro, Instru, Solo, Interlude, or Outro chord progressions, use `type: "instrumental"` with `text: "| D | D | G | G |"`. Preserve repeat markers like `*`, `**`, `***`, `(*)`, `(**,*)`.',
+    '8. Completeness: Transcribe EVERY single lyric line and EVERY chord visible in this image without skipping lines or inventing chords.',
+    '9. Output ONLY valid JSON in this exact schema:',
     '{',
     '  "title": "string",',
     '  "artist": "string",',
@@ -950,16 +951,33 @@
 
       for (let c = 0; c < chordsArr.length; c++) {
         const chObj = chordsArr[c];
-        const rawChord = typeof chObj === 'string' ? chObj : (chObj && chObj.chord);
-        const normChord = normalizeOcrChordToken(rawChord || '');
-        if (!isChordToken(normChord)) continue;
+        const rawChord = String(typeof chObj === 'string' ? chObj : ((chObj && chObj.chord) || '')).trim();
+        if (!rawChord) continue;
+
+        // Expand grouped/parenthesized trailing chords e.g. "(F#7sus4 F#7)" or "F#7sus4 F#7"
+        // so neither chord is ever dropped by single-token validation.
+        const singleNorm = normalizeOcrChordToken(rawChord);
+        let expandedChords = [];
+        if (isChordToken(singleNorm)) {
+          expandedChords = [singleNorm];
+        } else {
+          const strippedGroup = rawChord.replace(/^\(+|\)+$/g, '').trim();
+          const subTokens = strippedGroup.split(/[\s,|]+/).filter(Boolean);
+          for (let st = 0; st < subTokens.length; st++) {
+            const subNorm = normalizeOcrChordToken(subTokens[st]);
+            if (isChordToken(subNorm)) expandedChords.push(subNorm);
+          }
+        }
+        if (expandedChords.length === 0) continue;
 
         const resolved = resolveStructuredChordPosition(lyricText, chObj, minStrIdx, visualLen, lineBounds);
-        placements.push({
-          chord: normChord,
-          strIdx: resolved.strIdx,
-          trailing: resolved.trailing
-        });
+        for (let ec = 0; ec < expandedChords.length; ec++) {
+          placements.push({
+            chord: expandedChords[ec],
+            strIdx: resolved.strIdx,
+            trailing: resolved.trailing
+          });
+        }
         if (!resolved.trailing) {
           minStrIdx = resolved.strIdx;
         }
@@ -982,6 +1000,38 @@
       }
 
       out.push(normalizeThaiLeadingVowelChords((built + trailingStr).replace(/\s+$/, '')));
+    }
+
+    return formatChordProStanzaSpacing(out.join('\n').trim());
+  }
+
+  /**
+   * Ensures a clear blank line (stanza break) before lines starting with repeat/chorus markers
+   * such as `*`, `**`, `***` (with or without leading `[Chord]`) or standalone `(*)`, `(**,*)`.
+   */
+  function formatChordProStanzaSpacing(chordProText) {
+    if (!chordProText) return '';
+    const lines = String(chordProText).replace(/\r\n/g, '\n').split('\n');
+    const out = [];
+    const STAR_SECTION_RE = /^(?:\[[^\[\]]+\]\s*)*\*{1,3}(?:\s|$|[\u0E00-\u0E7FA-Za-z])/;
+    const REPEAT_REF_RE = /^\(\s*\*{1,3}(?:\s*,\s*\*{1,3})*\s*\)$/;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      const isStanzaStart = STAR_SECTION_RE.test(trimmed) || REPEAT_REF_RE.test(trimmed);
+
+      if (isStanzaStart && out.length > 0) {
+        const prev = out[out.length - 1].trim();
+        if (prev !== '' && !CHORDPRO_COMMENT_RE.test(prev)) {
+          out.push('');
+        }
+      }
+      // Prevent duplicate blank lines
+      if (trimmed === '' && out.length > 0 && out[out.length - 1].trim() === '') {
+        continue;
+      }
+      out.push(line);
     }
 
     return out.join('\n').trim();
@@ -1206,7 +1256,7 @@
   function findExactChordBlobsForCount(chordBand, targetCount) {
     if (!chordBand || targetCount <= 0) return null;
     const h = Math.max(8, chordBand.h);
-    const multipliers = [0.38, 0.48, 0.30, 0.58, 0.68, 0.24, 0.82, 1.0, 1.25, 0.18];
+    const multipliers = [0.38, 0.48, 0.30, 0.58, 0.68, 0.24, 0.82, 1.0, 1.25, 0.18, 0.14, 0.10];
     const tried = new Set();
     let defaultBlobs = null;
     for (let i = 0; i < multipliers.length; i++) {
@@ -1440,7 +1490,7 @@
     }
 
     return {
-      chordpro_content: lines.join('\n'),
+      chordpro_content: formatChordProStanzaSpacing(lines.join('\n')),
       stats: emptyStats
     };
   }
@@ -5022,6 +5072,7 @@
     getThaiSyllableStarts: getThaiSyllableStarts,
     snapIndexToThaiSyllableStart: snapIndexToThaiSyllableStart,
     normalizeThaiLeadingVowelChords: normalizeThaiLeadingVowelChords,
+    formatChordProStanzaSpacing: formatChordProStanzaSpacing,
     measureProportionalVisualWidth: measureProportionalVisualWidth,
     buildChordProFromStructuredLines: buildChordProFromStructuredLines,
     mergeVisionSlicePayloads: mergeVisionSlicePayloads,

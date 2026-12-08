@@ -3255,6 +3255,96 @@ body.focus.has-song-tabs #pane {
   line-height: 1.45;
 }
 
+/* Stage Focus Mode & Lightbox Fullscreen Image/Chord + Transpose Controls */
+.stageKeyCtrl,
+.lbKeyCtrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: rgba(24, 24, 30, 0.92);
+  border: 1px solid rgba(252, 211, 77, 0.3);
+}
+
+.stageKeyCtrl[hidden],
+.lbKeyCtrl[hidden] {
+  display: none !important;
+}
+
+.stageKeyBadge,
+.lbKeyBadge {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #fcd34d;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+
+.stageKeyCtrl button,
+.lbKeyCtrl button {
+  min-width: 28px;
+  padding: 4px 8px;
+  font-weight: 800;
+}
+
+.lbChordMount {
+  width: min(920px, 100%);
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+  margin: 0 auto;
+  padding: 18px 20px 64px;
+  box-sizing: border-box;
+  background: rgba(18, 18, 24, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  text-align: left;
+}
+
+.lbChordMount[hidden] {
+  display: none !important;
+}
+
+.batchParseBar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.09);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  font-size: 0.85rem;
+}
+
+.batchParseBar[hidden] {
+  display: none !important;
+}
+
+.batchParseTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batchParseProgress {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.batchParseFill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  transition: width 0.25s ease;
+}
+
 
 
 

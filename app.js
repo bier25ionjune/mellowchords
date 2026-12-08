@@ -4078,6 +4078,7 @@ const setShift = n => {
   current.shift = normShift(n);
   renderSong(false);
   if (typeof syncActiveTabMeta === 'function') syncActiveTabMeta();
+  if (typeof syncFullscreenChordControls === 'function') syncFullscreenChordControls();
 };
 $('#upBtn').onclick = () => setShift(current.shift + 1);
 $('#downBtn').onclick = () => setShift(current.shift - 1);
@@ -4623,9 +4624,177 @@ function renderLightboxControls() {
   }
 }
 
+let _lbViewMode = 'image'; // 'image' | 'chord'
+let _lbChordViewer = null;
+let _lbActiveUrl = '';
+
+function getFullscreenKeyLabel() {
+  if (!current || !current.song) return 'คีย์ -';
+  const origKey = current.song.original_key || current.song.key || 'C';
+  const sh = normShift(current.shift || 0);
+  const nowKey = transposeChord(origKey, sh, preferFlat(origKey, sh)) || origKey;
+  const shiftTag = sh === 0 ? '' : (sh > 0 ? ' (+' + sh + ')' : ' (' + sh + ')');
+  return 'คีย์ ' + nowKey + shiftTag;
+}
+
+function syncFullscreenChordControls() {
+  const keyText = getFullscreenKeyLabel();
+  const isFocus = document.body.classList.contains('focus');
+  const hasSong = !!(current && current.song);
+  const hasImages = !!(hasSong && Array.isArray(current.song.images) && current.song.images.length > 0);
+  const dualMode = (chordDualViewInstance && typeof chordDualViewInstance.getMode === 'function')
+    ? chordDualViewInstance.getMode()
+    : (hasImages ? 'image' : 'text');
+
+  // 1) Stage Focus Mode top bar
+  const stageToggle = $('#stageModeToggleBtn');
+  const stageKeyCtrl = $('#stageKeyCtrl');
+  const stageKeyBadge = $('#stageKeyBadge');
+  if (stageToggle) {
+    stageToggle.hidden = !(isFocus && hasSong && hasImages);
+    stageToggle.textContent = dualMode === 'text' ? '🖼️ ดูรูปภาพ' : '🎸 ดูแบบคอร์ด';
+  }
+  if (stageKeyCtrl) {
+    const showStageKey = isFocus && hasSong && (dualMode === 'text' || !hasImages);
+    stageKeyCtrl.hidden = !showStageKey;
+  }
+  if (stageKeyBadge) stageKeyBadge.textContent = keyText;
+
+  // 2) Lightbox top bar
+  const lb = $('#lightbox');
+  const lbOpen = !!(lb && !lb.hidden);
+  const lbToggle = $('#lbModeToggleBtn');
+  const lbKeyCtrl = $('#lbKeyCtrl');
+  const lbKeyBadge = $('#lbKeyBadge');
+  if (lbToggle) {
+    lbToggle.hidden = !(lbOpen && hasSong);
+    lbToggle.textContent = _lbViewMode === 'chord' ? '🖼️ ดูรูปภาพ' : '🎸 ดูแบบคอร์ด';
+  }
+  if (lbKeyCtrl) {
+    lbKeyCtrl.hidden = !(lbOpen && _lbViewMode === 'chord');
+  }
+  if (lbKeyBadge) lbKeyBadge.textContent = keyText;
+  if (lbOpen && _lbViewMode === 'chord' && _lbChordViewer && current && current.song) {
+    _lbChordViewer.update({
+      semitones: normShift(current.shift || 0),
+      originalKey: current.song.original_key || current.song.key || 'C'
+    });
+  }
+}
+
+async function setLightboxViewMode(mode) {
+  const next = mode === 'chord' ? 'chord' : 'image';
+  _lbViewMode = next;
+  const lbImg = $('#lbImg');
+  const lbChordMount = $('#lbChordMount');
+  const lbZoom = $('#lbZoom');
+
+  if (next === 'image') {
+    if (lbChordMount) lbChordMount.hidden = true;
+    if (lbImg) lbImg.hidden = false;
+    if (lbZoom) lbZoom.hidden = false;
+    syncFullscreenChordControls();
+    return;
+  }
+
+  // Chord mode inside Lightbox
+  if (lbImg) lbImg.hidden = true;
+  if (lbZoom) lbZoom.hidden = true;
+  if (lbChordMount) {
+    lbChordMount.hidden = false;
+    lbChordMount.textContent = '';
+  }
+  syncFullscreenChordControls();
+
+  const song = current && current.song ? current.song : null;
+  const Parser = window.MellowChordParser;
+  const Viewer = window.MellowChordTextViewer;
+  if (!song || !Viewer) {
+    if (lbChordMount) lbChordMount.textContent = 'ยังไม่มีข้อมูลคอร์ดข้อความสำหรับเพลงนี้';
+    return;
+  }
+
+  let cp = String(song.chordpro_content || '').trim();
+  if (!cp && Parser && typeof Parser.getCachedParsedChord === 'function') {
+    const cached = Parser.getCachedParsedChord(song);
+    if (cached && !cached.isFallbackOcr && (cached.chordpro_content || cached.chordPro)) {
+      cp = String(cached.chordpro_content || cached.chordPro).trim();
+    }
+  }
+  if (!cp && song.text && song.text.trim()) {
+    cp = song.text.trim();
+  }
+
+  // Auto-parse on demand if not yet parsed
+  if (!cp && Parser && typeof Parser.parseChordImage === 'function') {
+    if (lbChordMount) {
+      lbChordMount.innerHTML = '<div style="padding:36px;text-align:center;color:#fcd34d;font-weight:700">⚡ กำลังแกะคอร์ดจากรูปภาพเป็นคอร์ดข้อความ…</div>';
+    }
+    try {
+      const srcImg = _lbActiveUrl || (Array.isArray(song.images) && song.images[0]) || '';
+      const parsed = await Parser.parseChordImage(srcImg, { songId: song.id, song });
+      if (parsed && (parsed.chordpro_content || parsed.chordPro)) {
+        cp = String(parsed.chordpro_content || parsed.chordPro).trim();
+        song.chordpro_content = cp;
+        song.original_key = parsed.original_key || song.original_key || song.key || 'C';
+        Parser.saveParsedChord(song, parsed);
+        // Persist to Songbook + Supabase DB
+        const book = loadBook();
+        const bIdx = book.findIndex(b => b.id === song.id);
+        if (bIdx >= 0) {
+          book[bIdx] = {
+            ...book[bIdx],
+            chordpro_content: cp,
+            original_key: song.original_key,
+            key: song.original_key || book[bIdx].key || '',
+            parsedChordSheet: parsed
+          };
+          saveBook(book);
+          if (cloudOn()) syncAll();
+        }
+      }
+    } catch (err) {
+      if (lbChordMount) {
+        lbChordMount.innerHTML = '<div style="padding:28px;text-align:center;color:#fca5a5">⚠️ แกะคอร์ดไม่สำเร็จ: ' + esc((err && err.message) || String(err)) + '</div>';
+      }
+      return;
+    }
+  }
+
+  if (!cp) {
+    if (lbChordMount) lbChordMount.innerHTML = '<div style="padding:28px;text-align:center;color:#9898a6">ยังไม่มีคอร์ดข้อความสำหรับเพลงนี้</div>';
+    return;
+  }
+
+  if (_lbChordViewer && typeof _lbChordViewer.destroy === 'function') {
+    _lbChordViewer.destroy();
+    _lbChordViewer = null;
+  }
+  _lbChordViewer = Viewer.createChordTextViewer({
+    chordPro: cp,
+    originalKey: song.original_key || song.key || 'C',
+    semitones: normShift(current.shift || 0),
+    accidentalMode: 'auto',
+    showControls: false,
+    card: false,
+    onChordClick: (ch) => { if (typeof showChordPopup === 'function') showChordPopup(ch); }
+  });
+  _lbChordViewer.mount(lbChordMount);
+  syncFullscreenChordControls();
+}
+
 function closeLightbox() {
   _lbImgTok++;
   revokeLightboxBlobUrl();
+  _lbViewMode = 'image';
+  _lbActiveUrl = '';
+  if (_lbChordViewer && typeof _lbChordViewer.destroy === 'function') {
+    _lbChordViewer.destroy();
+    _lbChordViewer = null;
+  }
+  if ($('#lbChordMount')) $('#lbChordMount').hidden = true;
+  if ($('#lbImg')) $('#lbImg').hidden = false;
+  if ($('#lbZoom')) $('#lbZoom').hidden = false;
   const lb = $('#lightbox');
   if (lb) lb.hidden = true;
   setLightboxStatus('hidden');
@@ -4633,6 +4802,7 @@ function closeLightbox() {
   _lbSetlistEl = null;
   _lbCurrentOpts = null;
   renderLightboxControls();
+  syncFullscreenChordControls();
 }
 
 function openLightbox(url, opts = null) {
@@ -4641,11 +4811,14 @@ function openLightbox(url, opts = null) {
     toast('ยังไม่มีภาพคอร์ดสำหรับขยายเต็มจอ', true);
     return;
   }
+  _lbActiveUrl = cleanUrl;
+  _lbViewMode = (opts && opts.mode === 'chord') ? 'chord' : 'image';
   $('#lbBody').classList.remove('zoom');
   $('#lightbox').hidden = false;
   setLightboxImgSrc(cleanUrl);
   renderLightboxFloatingSetlist(opts);
   renderLightboxControls();
+  setLightboxViewMode(_lbViewMode);
 }
 
 $('#lbClose').onclick = closeLightbox;
@@ -4659,6 +4832,12 @@ if ($('#lbRetryBtn')) {
   };
 }
 $('#lbZoom').onclick = () => $('#lbBody').classList.toggle('zoom');
+if ($('#lbModeToggleBtn')) {
+  $('#lbModeToggleBtn').onclick = () => setLightboxViewMode(_lbViewMode === 'chord' ? 'image' : 'chord');
+}
+if ($('#lbKeyDown')) $('#lbKeyDown').onclick = () => { if (current) setShift(current.shift - 1); };
+if ($('#lbKeyReset')) $('#lbKeyReset').onclick = () => { if (current) setShift(0); };
+if ($('#lbKeyUp')) $('#lbKeyUp').onclick = () => { if (current) setShift(current.shift + 1); };
 if ($('#lbSearchBtn')) {
   $('#lbSearchBtn').onclick = () => openQuickSongSwitcherModal('', { overLightbox: true });
 }
@@ -4667,6 +4846,211 @@ if ($('#lbNewTabBtn')) {
 }
 if ($('#lbTabAddBtn')) {
   $('#lbTabAddBtn').onclick = () => openQuickSongSwitcherModal('', { openInNewTab: true, overLightbox: true });
+}
+
+if ($('#stageModeToggleBtn')) {
+  $('#stageModeToggleBtn').onclick = () => {
+    if (!chordDualViewInstance || typeof chordDualViewInstance.setMode !== 'function') return;
+    const curMode = typeof chordDualViewInstance.getMode === 'function' ? chordDualViewInstance.getMode() : 'image';
+    chordDualViewInstance.setMode(curMode === 'text' ? 'image' : 'text');
+    syncFullscreenChordControls();
+  };
+}
+if ($('#stageKeyDown')) $('#stageKeyDown').onclick = () => { if (current) setShift(current.shift - 1); };
+if ($('#stageKeyReset')) $('#stageKeyReset').onclick = () => { if (current) setShift(0); };
+if ($('#stageKeyUp')) $('#stageKeyUp').onclick = () => { if (current) setShift(current.shift + 1); };
+
+/* -------------------- Sequential 1-by-1 Batch Parse All Songs -------------------- */
+let _batchState = { running: false, paused: false, stopRequested: false, total: 0, done: 0, ok: 0, fail: 0, currentTitle: '' };
+
+function renderBatchParseBar(showControlsOnly) {
+  const bar = $('#batchParseBar');
+  if (!bar) return;
+  const book = loadBook();
+  const withImg = book.filter(s => Array.isArray(s.images) && s.images.length > 0);
+  const missing = withImg.filter(s => !(s.chordpro_content && String(s.chordpro_content).trim().length > 20));
+  const doneCount = withImg.length - missing.length;
+
+  bar.hidden = false;
+  if (!_batchState.running && showControlsOnly) {
+    bar.innerHTML =
+      '<div class="batchParseTop">' +
+        '<span>⚡ <b>ทยอยแกะคอร์ดทีละ 1 เพลง</b> (แกะแล้ว ' + doneCount + '/' + withImg.length + ' เพลง, เหลือ ' + missing.length + ' เพลง)</span>' +
+        '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+          '<button type="button" id="batchStartMissingBtn" class="small primary"' + (missing.length ? '' : ' disabled') + '>▶ แกะเพลงที่เหลือ (' + missing.length + ')</button>' +
+          '<button type="button" id="batchStartAllBtn" class="small secondary"' + (withImg.length ? '' : ' disabled') + '>🔄 แกะใหม่ทั้งหมด (' + withImg.length + ')</button>' +
+          '<button type="button" id="batchCloseBtn" class="small ghost">✕ ปิด</button>' +
+        '</div>' +
+      '</div>';
+    if ($('#batchStartMissingBtn')) $('#batchStartMissingBtn').onclick = () => runSequentialBatchParse(false);
+    if ($('#batchStartAllBtn')) $('#batchStartAllBtn').onclick = () => runSequentialBatchParse(true);
+    if ($('#batchCloseBtn')) $('#batchCloseBtn').onclick = () => { bar.hidden = true; };
+    return;
+  }
+
+  const pct = _batchState.total > 0 ? Math.min(100, Math.round((_batchState.done / _batchState.total) * 100)) : 0;
+  const statusText = _batchState.running
+    ? (_batchState.paused
+        ? ('⏸ หยุดชั่วคราว (' + _batchState.done + '/' + _batchState.total + ') • สำเร็จ ' + _batchState.ok + ' • พลาด ' + _batchState.fail)
+        : ('⚡ กำลังแกะเพลงที่ ' + Math.min(_batchState.done + 1, _batchState.total) + '/' + _batchState.total + ': ' + esc(_batchState.currentTitle)))
+    : ('✅ ทยอยแกะเสร็จแล้ว ' + _batchState.ok + '/' + _batchState.total + ' เพลง (พลาด ' + _batchState.fail + ') — บันทึกลงฐานข้อมูลแล้ว');
+
+  bar.innerHTML =
+    '<div class="batchParseTop">' +
+      '<span>' + statusText + '</span>' +
+      '<div class="row" style="gap:6px">' +
+        (_batchState.running
+          ? '<button type="button" id="batchPauseBtn" class="small secondary">' + (_batchState.paused ? '▶ ทำต่อ' : '⏸ พักไว้ก่อน') + '</button>' +
+            '<button type="button" id="batchStopBtn" class="small ghost">⏹ หยุด</button>'
+          : '<button type="button" id="batchCloseBtn" class="small ghost">✕ ปิด</button>') +
+      '</div>' +
+    '</div>' +
+    '<div class="batchParseProgress"><div class="batchParseFill" style="width:' + pct + '%"></div></div>';
+
+  if ($('#batchPauseBtn')) {
+    $('#batchPauseBtn').onclick = () => {
+      _batchState.paused = !_batchState.paused;
+      renderBatchParseBar(false);
+    };
+  }
+  if ($('#batchStopBtn')) {
+    $('#batchStopBtn').onclick = () => {
+      _batchState.stopRequested = true;
+      _batchState.paused = false;
+      renderBatchParseBar(false);
+    };
+  }
+  if ($('#batchCloseBtn')) {
+    $('#batchCloseBtn').onclick = () => { bar.hidden = true; };
+  }
+}
+
+async function resolveSongFirstImageForBatch(song) {
+  if (!song || !Array.isArray(song.images) || !song.images.length) return null;
+  const first = song.images[0];
+  if (!first) return null;
+  if (/^https?:\/\//i.test(String(first)) || /^data:image\//i.test(String(first))) {
+    return String(first);
+  }
+  if (typeof idbImgGet === 'function') {
+    try {
+      const localBlob = await idbImgGet(first);
+      if (localBlob) return localBlob;
+    } catch {}
+  }
+  if (typeof resolveImg === 'function') {
+    try {
+      const url = await resolveImg(first);
+      if (url) return url;
+    } catch {}
+  }
+  return null;
+}
+
+async function runSequentialBatchParse(reparseAll) {
+  const Parser = window.MellowChordParser;
+  if (!Parser || typeof Parser.parseChordImage !== 'function') {
+    toast('ระบบแกะคอร์ดยังไม่พร้อมใช้งาน', true);
+    return;
+  }
+  if (_batchState.running) return;
+
+  const book = loadBook();
+  const queue = book.filter(s => {
+    if (!Array.isArray(s.images) || !s.images.length) return false;
+    if (reparseAll) return true;
+    return !(s.chordpro_content && String(s.chordpro_content).trim().length > 20);
+  });
+
+  if (!queue.length) {
+    toast('ไม่มีเพลงที่ต้องแกะคอร์ดแล้วครับ ✔');
+    renderBatchParseBar(true);
+    return;
+  }
+
+  _batchState = { running: true, paused: false, stopRequested: false, total: queue.length, done: 0, ok: 0, fail: 0, currentTitle: '' };
+  renderBatchParseBar(false);
+
+  for (let i = 0; i < queue.length; i++) {
+    while (_batchState.paused && !_batchState.stopRequested) {
+      await new Promise(r => setTimeout(r, 400));
+    }
+    if (_batchState.stopRequested) break;
+
+    const song = queue[i];
+    _batchState.currentTitle = song.title || song.id;
+    renderBatchParseBar(false);
+
+    try {
+      const imgSrc = await resolveSongFirstImageForBatch(song);
+      if (!imgSrc) {
+        _batchState.fail++;
+        _batchState.done++;
+        renderBatchParseBar(false);
+        continue;
+      }
+
+      const parsed = await Parser.parseChordImage(imgSrc, { songId: song.id, song });
+      const cp = parsed && String(parsed.chordpro_content || parsed.chordPro || '').trim();
+      if (cp) {
+        const origKey = parsed.original_key || parsed.originalKey || song.original_key || song.key || 'C';
+        const srcDomain = parsed.source_domain || parsed.sourceDomain || song.source_domain || 'chordtabs';
+        Parser.saveParsedChord(song, parsed);
+
+        const latestBook = loadBook();
+        const bIdx = latestBook.findIndex(b => b.id === song.id);
+        if (bIdx >= 0) {
+          latestBook[bIdx] = {
+            ...latestBook[bIdx],
+            chordpro_content: cp,
+            original_key: origKey,
+            key: origKey || latestBook[bIdx].key || '',
+            source_domain: srcDomain,
+            parsedChordSheet: parsed
+          };
+          saveBook(latestBook);
+        }
+        if (current && current.song && current.song.id === song.id) {
+          current.song.chordpro_content = cp;
+          current.song.original_key = origKey;
+          current.song.parsedChordSheet = parsed;
+        }
+        if (cloudOn()) {
+          try { await syncAll(); } catch {}
+        }
+        _batchState.ok++;
+      } else {
+        _batchState.fail++;
+      }
+    } catch (err) {
+      console.warn('[BatchParse] failed on', song.title, err);
+      _batchState.fail++;
+    }
+
+    _batchState.done++;
+    renderBatchParseBar(false);
+
+    // Gentle cooldown between songs to protect API rate limits
+    if (i + 1 < queue.length && !_batchState.stopRequested) {
+      await new Promise(r => setTimeout(r, 1200));
+    }
+  }
+
+  _batchState.running = false;
+  renderSongbook();
+  renderBatchParseBar(false);
+  toast('✅ ทยอยแกะคอร์ดเสร็จสิ้น ' + _batchState.ok + '/' + _batchState.total + ' เพลง (บันทึกลงฐานข้อมูลแล้ว)');
+}
+
+if ($('#batchParseAllBtn')) {
+  $('#batchParseAllBtn').onclick = () => {
+    const bar = $('#batchParseBar');
+    if (bar && !bar.hidden && !_batchState.running) {
+      bar.hidden = true;
+    } else {
+      renderBatchParseBar(!_batchState.running);
+    }
+  };
 }
 
 let fs = LS.get(FSK, 1.65);
@@ -4685,6 +5069,7 @@ function setFocus(on) {
   $('#exitFocus').hidden = !on;
   if ($('#stageQuickSearchBtn')) $('#stageQuickSearchBtn').hidden = !on;
   if ($('#stageNewTabBtn')) $('#stageNewTabBtn').hidden = !on;
+  syncFullscreenChordControls();
   if (on) {
     scrollTo(0, 0);
     requestWakeLock();
@@ -9253,6 +9638,7 @@ if (window.MellowChordDualView && typeof window.MellowChordDualView.createDualVi
         if ($('#sheet')) $('#sheet').hidden = !hasText;
         if ($('#tpGrp')) $('#tpGrp').hidden = !hasText;
       }
+      if (typeof syncFullscreenChordControls === 'function') syncFullscreenChordControls();
     },
     onShiftChange: (newShift) => {
       if (!current) return;

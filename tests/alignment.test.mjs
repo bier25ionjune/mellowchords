@@ -311,3 +311,47 @@ test('extractLyricsFromChordtabsHtml & fuseAuthenticLyricsIntoChordPro replace g
   assert.ok(fused.chordpro_content.includes('เมื่อไม่มีใคร'), `expected fixed เมือ->เมื่อ, got: ${fused.chordpro_content}`);
   assert.ok(fused.chordpro_content.includes('[C]') && fused.chordpro_content.includes('[Ddim]') && fused.chordpro_content.includes('[Fmaj7]') && fused.chordpro_content.includes('[G]'));
 });
+
+test('buildChordProFromStructuredLines preserves trailing grouped/parenthesized chords like F#7sus4 F#7 and inserts blank lines before * / **', () => {
+  const lines = [
+    {
+      type: 'lyric',
+      text: 'เธอคือทุกอย่างในหัวใจฉัน',
+      x0: 1.0,
+      x1: 14.0,
+      chords: [
+        { chord: 'Dmaj7', x: 1.0, before: '', above: 'เธอ' },
+        { chord: '(F#7sus4 F#7)', x: 15.2, before: '', above: '' }
+      ]
+    },
+    {
+      type: 'lyric',
+      text: '* ขอให้ค่ำคืนนี้มีแต่เรา',
+      x0: 1.0,
+      x1: 14.0,
+      chords: [
+        { chord: 'C', x: 1.0, before: '', above: '* ขอ' }
+      ]
+    },
+    {
+      type: 'lyric',
+      text: '** แต่ใจของฉันบอก',
+      x0: 1.0,
+      x1: 12.0,
+      chords: [
+        { chord: 'B7', x: 1.0, before: '', above: '** แต่' }
+      ]
+    }
+  ];
+
+  const cp = Parser.buildChordProFromStructuredLines(lines);
+  assert.ok(cp.includes('[F#7sus4]'), `must preserve [F#7sus4], got:\n${cp}`);
+  assert.ok(cp.includes('[F#7]'), `must preserve [F#7], got:\n${cp}`);
+  assert.ok(cp.includes('\n\n[C]* ขอให้ค่ำคืนนี้มีแต่เรา'), `must insert blank line before *, got:\n${cp}`);
+  assert.ok(cp.includes('\n\n[B7]** แต่ใจของฉันบอก'), `must insert blank line before **, got:\n${cp}`);
+
+  // Also verify Viewer inserts blank stanza gap even if saved ChordPro had no blank line before *
+  const ast = Viewer.parseChordProDocument('[D]บรรทัดแรก\n[G]* ท่อนฮุค\n(**)');
+  const blankCount = ast.filter((n) => n.type === 'blank').length;
+  assert.ok(blankCount >= 2, `expected automatic blank gaps before * and (**), got ${blankCount}`);
+});

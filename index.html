@@ -26,7 +26,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700;800&display=swap" rel="stylesheet">
 
 <!-- App Stylesheet & Modular Feature Styles -->
-<link rel="stylesheet" href="app.css?v=2.8.4">
+<link rel="stylesheet" href="app.css?v=2.8.9">
 <link rel="stylesheet" href="components/setlist-picker/setlist-picker.css?v=2.8.2">
 <link rel="stylesheet" href="components/chord-parser/chord-text-viewer.css?v=2.8.7">
 <link rel="stylesheet" href="components/chord-parser/chord-dual-view.css?v=2.8.2">
@@ -71,6 +71,13 @@
 <div class="focusTopBar">
   <div id="wakeLockBadge" hidden>💡 <span class="wakeLockText">จอเปิดค้าง</span></div>
   <div class="focusTopActions">
+    <button id="stageModeToggleBtn" class="small secondary" hidden type="button" title="สลับดูแบบรูปภาพ หรือคอร์ดข้อความ">🎸 ดูแบบคอร์ด</button>
+    <div id="stageKeyCtrl" class="stageKeyCtrl" hidden>
+      <button id="stageKeyDown" class="small secondary" type="button" title="ลดคีย์ 1 ครึ่งเสียง">−</button>
+      <span id="stageKeyBadge" class="stageKeyBadge">คีย์ -</span>
+      <button id="stageKeyReset" class="small secondary" type="button" title="คีย์เดิม">0</button>
+      <button id="stageKeyUp" class="small secondary" type="button" title="เพิ่มคีย์ 1 ครึ่งเสียง">+</button>
+    </div>
     <button id="stageQuickSearchBtn" class="small primary" hidden type="button" title="ค้นหาและเปิดเพลงใหม่ทันที">🔍 ค้นหาเพลง</button>
     <button id="stageNewTabBtn" class="small secondary" hidden type="button" title="เปิดแท็บเพลงใหม่โดยไม่ปิดเพลงเดิม">＋ แท็บใหม่</button>
     <button id="exitFocus" hidden type="button">✕ ออกเต็มจอ</button>
@@ -124,6 +131,7 @@
     <div class="secHeader">
       <h2>📚 คลังเพลงของฉัน <span id="count" class="badge dim">0</span></h2>
       <div class="row" style="gap:4px">
+        <button id="batchParseAllBtn" type="button" class="small ghost" title="ทยอยแกะคอร์ดเพลงที่มีรูปภาพทั้งหมดทีละ 1 เพลงแล้วบันทึกลงฐานข้อมูล">⚡ แกะทั้งหมด</button>
         <button id="bookBulkToggleBtn" type="button" class="small ghost" title="เลือกเพิ่ม/ลบหลายเพลงพร้อมกัน">☑️ เลือก</button>
         <button id="exportBtn" class="small ghost" title="สำรองข้อมูลไฟล์ JSON">⬇ สำรอง</button>
         <button id="importBtn" class="small ghost" title="นำเข้าไฟล์ JSON">⬆ นำเข้า</button>
@@ -138,6 +146,7 @@
       <button type="button" class="pillTab" data-filter="recent">🕒 ล่าสุด</button>
     </div>
 
+    <div id="batchParseBar" class="batchParseBar" hidden></div>
     <div id="bookBulkBar" class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid var(--line)" hidden></div>
 
     <div id="songbook" class="list"></div>
@@ -480,6 +489,13 @@
       <button id="lbNewTabBtn" type="button" class="small secondary" title="เปิดแท็บเพลงใหม่โดยไม่ปิดเพลงเดิม">＋ แท็บใหม่</button>
     </div>
     <div class="lbBarRight">
+      <button id="lbModeToggleBtn" type="button" class="small secondary" title="สลับดูแบบรูปภาพ หรือคอร์ดข้อความเต็มจอ">🎸 ดูแบบคอร์ด</button>
+      <div id="lbKeyCtrl" class="lbKeyCtrl" hidden>
+        <button id="lbKeyDown" type="button" class="small secondary" title="ลดคีย์ 1 ครึ่งเสียง">−</button>
+        <span id="lbKeyBadge" class="lbKeyBadge">คีย์ -</span>
+        <button id="lbKeyReset" type="button" class="small secondary" title="คีย์เดิม">0</button>
+        <button id="lbKeyUp" type="button" class="small secondary" title="เพิ่มคีย์ 1 ครึ่งเสียง">+</button>
+      </div>
       <button id="lbZoom" type="button" class="small">🔍 ขยาย</button>
       <button id="lbClose" type="button" class="small primary">✕ ปิด</button>
     </div>
@@ -500,6 +516,7 @@
       </div>
     </div>
     <img id="lbImg" alt="" referrerpolicy="no-referrer">
+    <div id="lbChordMount" class="lbChordMount" hidden></div>
   </div>
 </div>
 
@@ -510,9 +527,9 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="components/setlist-picker/setlist-picker.service.js?v=2.8.2"></script>
 <script src="components/setlist-picker/setlist-picker.js?v=2.8.2"></script>
-<script src="components/chord-parser/chord-text-viewer.js?v=2.8.8"></script>
-<script src="components/chord-parser/chord-parser.service.js?v=2.8.8"></script>
-<script src="components/chord-parser/chord-verify-modal.js?v=2.8.8"></script>
+<script src="components/chord-parser/chord-text-viewer.js?v=2.8.9"></script>
+<script src="components/chord-parser/chord-parser.service.js?v=2.8.9"></script>
+<script src="components/chord-parser/chord-verify-modal.js?v=2.8.9"></script>
 <script src="components/chord-parser/chord-dual-view.js?v=2.8.5"></script>
 <script src="features/midi/midi-footswitch.js?v=2.8.2"></script>
 <script src="features/midi/midi-settings.js?v=2.8.2"></script>
@@ -523,6 +540,6 @@
 <script src="features/search-suggest/song-suggest.catalog.js?v=2.8.4"></script>
 <script src="features/search-suggest/song-suggest.service.js?v=2.8.4"></script>
 <script src="features/search-suggest/song-suggest.ui.js?v=2.8.4"></script>
-<script src="app.js?v=2.8.6"></script>
+<script src="app.js?v=2.8.9"></script>
 </body>
 </html>

@@ -394,6 +394,15 @@
         }
       }
 
+      const STAR_STANZA_RE = /^(?:\[[^\[\]]+\]\s*)*\*{1,3}(?:\s|$|[\u0E00-\u0E7FA-Za-z])/;
+      const REPEAT_STANZA_RE = /^\(\s*\*{1,3}(?:\s*,\s*\*{1,3})*\s*\)$/;
+      if ((STAR_STANZA_RE.test(trimmed) || REPEAT_STANZA_RE.test(trimmed)) && parsedLines.length > 0) {
+        const prevNode = parsedLines[parsedLines.length - 1];
+        if (prevNode && prevNode.type !== 'blank' && prevNode.type !== 'section') {
+          parsedLines.push({ type: 'blank' });
+        }
+      }
+
       const segments = parseChordProLineToSegments(rawLine);
       const hasAnyChord = segments.some(function (s) { return !!s.chord; });
 

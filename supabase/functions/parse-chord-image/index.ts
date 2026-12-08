@@ -743,8 +743,10 @@ function buildChordProFromStructuredLines(lines: unknown[]): string {
 
     for (const cItem of chordsArr) {
       const chObj = typeof cItem === 'object' && cItem ? (cItem as Record<string, unknown>) : null;
-      const chord = String(typeof cItem === 'string' ? cItem : chObj?.chord || '').trim();
-      if (!chord) continue;
+      const rawChord = String(typeof cItem === 'string' ? cItem : chObj?.chord || '').trim();
+      if (!rawChord) continue;
+      const expanded = rawChord.replace(/^\(+|\)+$/g, '').trim().split(/[\s,|]+/).filter(Boolean);
+      if (!expanded.length) continue;
 
       const xRaw = typeof chObj?.x === 'number' && Number.isFinite(chObj.x) ? chObj.x : null;
       const posRaw = typeof chObj?.pos === 'number' && Number.isFinite(chObj.pos) ? chObj.pos : null;
@@ -759,7 +761,9 @@ function buildChordProFromStructuredLines(lines: unknown[]): string {
       const anchor = String(chObj?.above || chObj?.syllable || '').trim();
 
       if ((frac !== null && frac >= 1.03) || (!anchor && frac !== null && frac >= 0.96)) {
-        placements.push({ chord, strIdx: lyric.length, trailing: true });
+        for (const ch of expanded) {
+          placements.push({ chord: ch, strIdx: lyric.length, trailing: true });
+        }
         continue;
       }
 
@@ -818,7 +822,9 @@ function buildChordProFromStructuredLines(lines: unknown[]): string {
       }
       let snapped = edgeSnapThaiIdx(lyric, matchedIdx);
       if (snapped < minIdx) snapped = Math.min(lyric.length, minIdx);
-      placements.push({ chord, strIdx: snapped, trailing: false });
+      for (const ch of expanded) {
+        placements.push({ chord: ch, strIdx: snapped, trailing: false });
+      }
       minIdx = snapped;
     }
 
