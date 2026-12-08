@@ -14,27 +14,29 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 };
 
-const BASE_VISION_PROMPT = `You are an expert Thai music transcriber and visual chord-sheet alignment specialist.
-Your task is to transcribe the provided Thai chord sheet image with PINPOINT horizontal alignment so every chord sits directly above the exact Thai syllable it belongs to.
+const BASE_VISION_PROMPT = `You are an expert Thai music transcriber and pixel-accurate visual chord-sheet alignment specialist.
+Your task is to transcribe the provided Thai chord sheet image so EVERY chord lands on the EXACT Thai syllable/word directly beneath it in the image.
 
-ALIGNMENT METHOD (CRITICAL — FOLLOW STEP BY STEP):
-1. Drop a vertical plumb line straight down from the LEFT edge of EVERY chord symbol to the lyric line immediately underneath it.
-   - Faint vertical guide lines (if visible in the image) mark equal 5% horizontal columns (0.05, 0.10, ..., 0.95) — use them as a vertical ruler to trace straight down without drifting left or right.
-2. For EVERY lyric line, output it in the \`lines\` array with:
-   - \`type\`: "section" | "instrumental" | "lyric" | "blank"
-   - \`text\`: the clean, uninterrupted Thai lyric text (WITHOUT any \`[Chord]\` brackets), OR the section name (e.g. "Intro", "Chorus"), OR instrumental bar progression (e.g. "| D | D | G | G |").
-   - \`chords\` (for lyric lines): an array ordered LEFT-TO-RIGHT where each item is:
-     \`{ "chord": "Bm", "above": "ดั่ง", "pos": 0.24 }\`
+PIXEL-EXACT ALIGNMENT METHOD (CRITICAL — FOLLOW EVERY STEP):
+1. NUMBERED VERTICAL RULER (0 to 20): The image has a blue numbered ruler (0, 1, 2, ..., 20) along the top and bottom edges with faint vertical guide lines running straight down.
+   - IGNORE the ruler numbers (0..20) when transcribing lyrics — they are ONLY your measurement ruler.
+2. For EVERY lyric line, first measure where the lyric text starts (\`x0\`) and ends (\`x1\`) on the 0–20 ruler (e.g. \`x0: 1.2, x1: 18.4\`).
+3. For EVERY chord sitting above that lyric line (ordered LEFT-TO-RIGHT):
+   - Read the exact ruler column \`x\` (0.0 to 20.0, to 1 decimal place) of the LEFT edge of the chord symbol.
+   - Follow that exact vertical guide line STRAIGHT DOWN to the lyric line below it.
+   - Record:
      * \`chord\`: exact chord symbol (distinguish \`m\` vs \`M\`, \`#\` vs \`b\`, \`7\` vs \`1\`, \`B\` vs \`8\`, \`F#m\` vs \`F#rn\`).
-     * \`above\`: the EXACT 1-2 Thai syllables (starting from the leading vowel เ แ โ ใ ไ if any) directly underneath the LEFT edge of the chord. Use \`""\` ONLY if the chord sits visually to the right of the last lyric word.
-     * \`pos\`: horizontal fraction \`0.00\` to \`1.00\` of where the chord sits relative to the lyric line width (\`0.00\` = start of lyric, \`0.50\` = middle, \`1.00\` = end, \`1.05\` = past end of lyric).
-3. NEVER collect or dump multiple chords at the end of a lyric line unless they literally appear past the right end of the lyric in the image.
-   - WRONG: putting \`[Bm] [G] [A]\` at the end of \`โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ\`
-   - CORRECT: \`above: "โอ้"\` (pos 0.00), \`above: "ดั่ง"\` (pos 0.20), \`above: "เมือง"\` (pos 0.48), \`above: "แค่"\` (pos 0.78).
-4. Thai Vowel Rule: If a chord sits above a syllable with a leading vowel (เ แ โ ใ ไ), \`above\` MUST start with that leading vowel (e.g. \`"เธอ"\`, \`"เหมือน"\`, \`"เวลา"\`).
-5. Instrumental & Sections: For Intro, Instru, Solo, Interlude, or Outro chord progressions, use \`type: "instrumental"\` with \`text: "| D | D | G | G |"\`. Preserve repeat markers like \`*\`, \`**\`, \`(*)\`, \`(**,*)\`.
-6. Completeness: Transcribe EVERY single lyric line and EVERY chord visible in the image without skipping lines or inventing chords.
-7. Output ONLY valid JSON in this exact schema:
+     * \`x\`: ruler column \`0.0\` to \`20.0\` where the chord sits.
+     * \`before\`: the last 2–5 characters of the lyric IMMEDIATELY TO THE LEFT of the drop point (use \`""\` if the chord is at the very start of the line). Include any space if there is a space right before the drop point!
+     * \`above\`: the EXACT 1–2 Thai syllables IMMEDIATELY AT/UNDER the drop point (starting from the leading vowel เ แ โ ใ ไ if any). Use \`""\` ONLY if \`x > x1\` (chord sits visually past the end of the lyric).
+   - SELF-CHECK: Concatenating \`before + above\` MUST appear verbatim as a contiguous substring inside \`text\`!
+4. NEVER collect or dump multiple chords at the end of a lyric line unless they literally appear to the right of \`x1\` in the image.
+   - WRONG: dumping \`[Bm] [G] [A]\` at the end of \`โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ\`
+   - CORRECT: \`{ chord: "Em", x: 1.0, before: "", above: "โอ้" }\`, \`{ chord: "Bm", x: 4.6, before: "เวลา ", above: "ดั่ง" }\`, \`{ chord: "G", x: 9.8, before: "ไหว ", above: "เมือง" }\`, \`{ chord: "A", x: 14.8, before: "ไป ", above: "แค่" }\`.
+5. Thai Vowel Rule: If a chord sits above a syllable with a leading vowel (เ แ โ ใ ไ), \`above\` MUST start with that leading vowel (e.g. \`"เธอ"\`, \`"เหมือน"\`, \`"เวลา"\`).
+6. Instrumental & Sections: For Intro, Instru, Solo, Interlude, or Outro chord progressions, use \`type: "instrumental"\` with \`text: "| D | D | G | G |"\`. Preserve repeat markers like \`*\`, \`**\`, \`(*)\`, \`(**,*)\`.
+7. Completeness: Transcribe EVERY single lyric line and EVERY chord visible in this image without skipping lines or inventing chords.
+8. Output ONLY valid JSON in this exact schema:
 {
   "title": "string",
   "artist": "string",
@@ -42,11 +44,11 @@ ALIGNMENT METHOD (CRITICAL — FOLLOW STEP BY STEP):
   "lines": [
     { "type": "section", "text": "Intro" },
     { "type": "instrumental", "text": "| D | D | G | G |" },
-    { "type": "lyric", "text": "โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ", "chords": [
-      { "chord": "Em", "above": "โอ้", "pos": 0.00 },
-      { "chord": "Bm", "above": "ดั่ง", "pos": 0.20 },
-      { "chord": "G", "above": "เมือง", "pos": 0.48 },
-      { "chord": "A", "above": "แค่", "pos": 0.78 }
+    { "type": "lyric", "text": "โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ", "x0": 1.0, "x1": 18.6, "chords": [
+      { "chord": "Em", "x": 1.0, "before": "", "above": "โอ้" },
+      { "chord": "Bm", "x": 4.6, "before": "เวลา ", "above": "ดั่ง" },
+      { "chord": "G", "x": 9.8, "before": "ไหว ", "above": "เมือง" },
+      { "chord": "A", "x": 14.8, "before": "ไป ", "above": "แค่" }
     ] }
   ]
 }
@@ -152,7 +154,8 @@ async function callGeminiVision(
           };
 
           if (model.includes('2.5')) {
-            genConfig.thinkingConfig = { thinkingBudget: withThinking ? 2048 : 0 };
+            const budget = model.includes('lite') ? 2048 : 4096;
+            genConfig.thinkingConfig = { thinkingBudget: withThinking ? budget : 0 };
           }
 
           const res = await fetchWithTimeout(endpoint, {
@@ -173,14 +176,14 @@ async function callGeminiVision(
                       }
                     },
                     {
-                      text: 'Transcribe this Thai chord sheet image with pinpoint chord-over-syllable alignment using the exact structured JSON schema.'
+                      text: 'Use the numbered 0-20 vertical ruler to measure x0, x1, and each chord x position, and verify before+above appears verbatim in each Thai lyric line. Output only the exact JSON schema.'
                     }
                   ]
                 }
               ],
               generationConfig: genConfig
             })
-          }, 65000);
+          }, 75000);
 
           if (res.ok) {
             const data = await res.json();
@@ -659,6 +662,44 @@ function edgeSnapThaiIdx(str: string, rawIdx: number): number {
   return idx;
 }
 
+const EDGE_THAI_NARROW_RE = /[\u0E30\u0E32\u0E33\u0E40\u0E43\u0E44\u0E45\u0E46\u0E2F]/;
+const EDGE_THAI_WIDE_RE = /[ฌญณฒฆษฬพฟผฝมแ]/;
+
+function edgeCharPropWidth(ch: string): number {
+  if (!ch || EDGE_THAI_COMBINING_RE.test(ch)) return 0;
+  if (ch === ' ') return 0.52;
+  if (EDGE_THAI_NARROW_RE.test(ch)) return 0.72;
+  if (EDGE_THAI_WIDE_RE.test(ch)) return 1.2;
+  if (/[\u0E00-\u0E7F]/.test(ch)) return 1.0;
+  if (/[ilIjtfr1.,:;!|()\[\]'\-]/.test(ch)) return 0.55;
+  if (/[WMmw]/.test(ch)) return 1.25;
+  return 0.85;
+}
+
+function edgeMeasurePropWidth(str: string): number {
+  let total = 0;
+  for (let i = 0; i < str.length; i++) total += edgeCharPropWidth(str[i]);
+  return total;
+}
+
+function edgePropFracToIdx(str: string, frac: number): number {
+  if (!str || frac <= 0) return 0;
+  if (frac >= 1) return str.length;
+  const total = edgeMeasurePropWidth(str);
+  if (total <= 0) return 0;
+  const target = frac * total;
+  let acc = 0;
+  let idx = 0;
+  while (idx < str.length) {
+    const w = edgeCharPropWidth(str[idx]);
+    if (acc + w * 0.5 >= target) break;
+    acc += w;
+    idx++;
+    while (idx < str.length && EDGE_THAI_COMBINING_RE.test(str[idx])) idx++;
+  }
+  return idx;
+}
+
 function buildChordProFromStructuredLines(lines: unknown[]): string {
   const out: string[] = [];
   for (const rawItem of lines) {
@@ -694,7 +735,9 @@ function buildChordProFromStructuredLines(lines: unknown[]): string {
       continue;
     }
 
-    const vLen = edgeCountVisualChars(lyric);
+    const x0 = typeof item.x0 === 'number' && Number.isFinite(item.x0) ? item.x0 : null;
+    const x1 = typeof item.x1 === 'number' && Number.isFinite(item.x1) ? item.x1 : null;
+    const totalPropW = Math.max(1, edgeMeasurePropWidth(lyric));
     const placements: Array<{ chord: string; strIdx: number; trailing: boolean }> = [];
     let minIdx = 0;
 
@@ -702,18 +745,51 @@ function buildChordProFromStructuredLines(lines: unknown[]): string {
       const chObj = typeof cItem === 'object' && cItem ? (cItem as Record<string, unknown>) : null;
       const chord = String(typeof cItem === 'string' ? cItem : chObj?.chord || '').trim();
       if (!chord) continue;
-      const pos = typeof chObj?.pos === 'number' && Number.isFinite(chObj.pos) ? chObj.pos : null;
+
+      const xRaw = typeof chObj?.x === 'number' && Number.isFinite(chObj.x) ? chObj.x : null;
+      const posRaw = typeof chObj?.pos === 'number' && Number.isFinite(chObj.pos) ? chObj.pos : null;
+      let frac: number | null = null;
+      if (xRaw !== null && x0 !== null && x1 !== null && x1 > x0 + 0.3) {
+        frac = (xRaw - x0) / (x1 - x0);
+      } else if (posRaw !== null) {
+        frac = posRaw;
+      }
+
+      const beforeRaw = typeof chObj?.before === 'string' ? chObj.before : '';
       const anchor = String(chObj?.above || chObj?.syllable || '').trim();
 
-      if ((pos !== null && pos >= 1.02) || (!anchor && pos !== null && pos >= 0.96)) {
+      if ((frac !== null && frac >= 1.03) || (!anchor && frac !== null && frac >= 0.96)) {
         placements.push({ chord, strIdx: lyric.length, trailing: true });
         continue;
       }
 
-      const expectedCol = pos !== null ? Math.max(0, Math.min(vLen, Math.round(pos * vLen))) : -1;
+      const expectedW = frac !== null ? Math.max(0, Math.min(totalPropW, frac * totalPropW)) : -1;
       let matchedIdx = -1;
 
-      if (anchor) {
+      if (beforeRaw && anchor) {
+        const joined = beforeRaw + anchor;
+        const cands: number[] = [];
+        let from = Math.max(0, minIdx - beforeRaw.length);
+        while (from <= lyric.length - joined.length) {
+          const found = lyric.indexOf(joined, from);
+          if (found === -1) break;
+          const split = found + beforeRaw.length;
+          if (split >= minIdx) cands.push(split);
+          from = found + 1;
+        }
+        if (cands.length > 0) {
+          matchedIdx = cands[0];
+          if (expectedW >= 0 && cands.length > 1) {
+            let bestD = Infinity;
+            for (const c of cands) {
+              const d = Math.abs(edgeMeasurePropWidth(lyric.slice(0, c)) - expectedW);
+              if (d < bestD) { bestD = d; matchedIdx = c; }
+            }
+          }
+        }
+      }
+
+      if (matchedIdx < 0 && anchor) {
         const cands: number[] = [];
         let from = minIdx;
         while (from <= lyric.length - anchor.length) {
@@ -723,14 +799,14 @@ function buildChordProFromStructuredLines(lines: unknown[]): string {
           from = found + 1;
         }
         if (cands.length > 0) {
-          if (expectedCol >= 0) {
+          if (expectedW >= 0) {
             let best = cands[0];
             let bestD = Infinity;
             for (const c of cands) {
-              const d = Math.abs(edgeCountVisualChars(lyric.slice(0, c)) - expectedCol);
+              const d = Math.abs(edgeMeasurePropWidth(lyric.slice(0, c)) - expectedW);
               if (d < bestD) { bestD = d; best = c; }
             }
-            if (bestD <= Math.max(8, Math.round(vLen * 0.4))) matchedIdx = best;
+            if (bestD <= Math.max(7, totalPropW * 0.35)) matchedIdx = best;
           } else {
             matchedIdx = cands[0];
           }
@@ -738,7 +814,7 @@ function buildChordProFromStructuredLines(lines: unknown[]): string {
       }
 
       if (matchedIdx < 0) {
-        matchedIdx = expectedCol >= 0 ? edgeVisualColToIdx(lyric, expectedCol) : minIdx;
+        matchedIdx = frac !== null ? edgePropFracToIdx(lyric, frac) : minIdx;
       }
       let snapped = edgeSnapThaiIdx(lyric, matchedIdx);
       if (snapped < minIdx) snapped = Math.min(lyric.length, minIdx);

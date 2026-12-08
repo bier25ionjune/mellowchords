@@ -49,29 +49,31 @@
   // Non-chord punctuation tokens commonly seen on chord lines (bar lines, repeat markers)
   const CHORD_LINE_DECOR_RE = /^[\|\[\]\(\)\/\\\-–—•·.,:;*~xX0-9]+$/;
 
-  // Exact Vision AI System Prompt Template (Structured Anchor + Plumb-Line Alignment)
+  // Exact Vision AI System Prompt Template (Numbered 0-20 Ruler + before/above Exact Split Anchor)
   const VISION_SYSTEM_PROMPT_TEMPLATE = [
-    'You are an expert Thai music transcriber and visual chord-sheet alignment specialist.',
-    'Your task is to transcribe the provided Thai chord sheet image with PINPOINT horizontal alignment so every chord sits directly above the exact Thai syllable it belongs to.',
+    'You are an expert Thai music transcriber and pixel-accurate visual chord-sheet alignment specialist.',
+    'Your task is to transcribe the provided Thai chord sheet image so EVERY chord lands on the EXACT Thai syllable/word directly beneath it in the image.',
     '',
-    'ALIGNMENT METHOD (CRITICAL — FOLLOW STEP BY STEP):',
-    '1. Drop a vertical plumb line straight down from the LEFT edge of EVERY chord symbol to the lyric line immediately underneath it.',
-    '   - Faint vertical guide lines (if visible in the image) mark equal 5% horizontal columns (0.05, 0.10, ..., 0.95) — use them as a vertical ruler to trace straight down without drifting left or right.',
-    '2. For EVERY lyric line, output it in the `lines` array with:',
-    '   - `type`: "section" | "instrumental" | "lyric" | "blank"',
-    '   - `text`: the clean, uninterrupted Thai lyric text (WITHOUT any `[Chord]` brackets), OR the section name (e.g. "Intro", "Chorus"), OR instrumental bar progression (e.g. "| D | D | G | G |").',
-    '   - `chords` (for lyric lines): an array ordered LEFT-TO-RIGHT where each item is:',
-    '     `{ "chord": "Bm", "above": "ดั่ง", "pos": 0.24 }`',
+    'PIXEL-EXACT ALIGNMENT METHOD (CRITICAL — FOLLOW EVERY STEP):',
+    '1. NUMBERED VERTICAL RULER (0 to 20): The image has a blue numbered ruler (0, 1, 2, ..., 20) along the top and bottom edges with faint vertical guide lines running straight down.',
+    '   - IGNORE the ruler numbers (0..20) when transcribing lyrics — they are ONLY your measurement ruler.',
+    '2. For EVERY lyric line, first measure where the lyric text starts (`x0`) and ends (`x1`) on the 0–20 ruler (e.g. `x0: 1.2, x1: 18.4`).',
+    '3. For EVERY chord sitting above that lyric line (ordered LEFT-TO-RIGHT):',
+    '   - Read the exact ruler column `x` (0.0 to 20.0, to 1 decimal place) of the LEFT edge of the chord symbol.',
+    '   - Follow that exact vertical guide line STRAIGHT DOWN to the lyric line below it.',
+    '   - Record:',
     '     * `chord`: exact chord symbol (distinguish `m` vs `M`, `#` vs `b`, `7` vs `1`, `B` vs `8`, `F#m` vs `F#rn`).',
-    '     * `above`: the EXACT 1-2 Thai syllables (starting from the leading vowel เ แ โ ใ ไ if any) directly underneath the LEFT edge of the chord. Use `""` ONLY if the chord sits visually to the right of the last lyric word.',
-    '     * `pos`: horizontal fraction `0.00` to `1.00` of where the chord sits relative to the lyric line width (`0.00` = start of lyric, `0.50` = middle, `1.00` = end, `1.05` = past end of lyric).',
-    '3. NEVER collect or dump multiple chords at the end of a lyric line unless they literally appear past the right end of the lyric in the image.',
-    '   - WRONG: putting `[Bm] [G] [A]` at the end of `โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ`',
-    '   - CORRECT: `above: "โอ้"` (pos 0.00), `above: "ดั่ง"` (pos 0.20), `above: "เมือง"` (pos 0.48), `above: "แค่"` (pos 0.78).',
-    '4. Thai Vowel Rule: If a chord sits above a syllable with a leading vowel (เ แ โ ใ ไ), `above` MUST start with that leading vowel (e.g. `"เธอ"`, `"เหมือน"`, `"เวลา"`).',
-    '5. Instrumental & Sections: For Intro, Instru, Solo, Interlude, or Outro chord progressions, use `type: "instrumental"` with `text: "| D | D | G | G |"`. Preserve repeat markers like `*`, `**`, `(*)`, `(**,*)`.',
-    '6. Completeness: Transcribe EVERY single lyric line and EVERY chord visible in the image without skipping lines or inventing chords.',
-    '7. Output ONLY valid JSON in this exact schema:',
+    '     * `x`: ruler column `0.0` to `20.0` where the chord sits.',
+    '     * `before`: the last 2–5 characters of the lyric IMMEDIATELY TO THE LEFT of the drop point (use `""` if the chord is at the very start of the line). Include any space if there is a space right before the drop point!',
+    '     * `above`: the EXACT 1–2 Thai syllables IMMEDIATELY AT/UNDER the drop point (starting from the leading vowel เ แ โ ใ ไ if any). Use `""` ONLY if `x > x1` (chord sits visually past the end of the lyric).',
+    '   - SELF-CHECK: Concatenating `before + above` MUST appear verbatim as a contiguous substring inside `text`!',
+    '4. NEVER collect or dump multiple chords at the end of a lyric line unless they literally appear to the right of `x1` in the image.',
+    '   - WRONG: dumping `[Bm] [G] [A]` at the end of `โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ`',
+    '   - CORRECT: `{ chord: "Em", x: 1.0, before: "", above: "โอ้" }`, `{ chord: "Bm", x: 4.6, before: "เวลา ", above: "ดั่ง" }`, `{ chord: "G", x: 9.8, before: "ไหว ", above: "เมือง" }`, `{ chord: "A", x: 14.8, before: "ไป ", above: "แค่" }`.',
+    '5. Thai Vowel Rule: If a chord sits above a syllable with a leading vowel (เ แ โ ใ ไ), `above` MUST start with that leading vowel (e.g. `"เธอ"`, `"เหมือน"`, `"เวลา"`).',
+    '6. Instrumental & Sections: For Intro, Instru, Solo, Interlude, or Outro chord progressions, use `type: "instrumental"` with `text: "| D | D | G | G |"`. Preserve repeat markers like `*`, `**`, `(*)`, `(**,*)`.',
+    '7. Completeness: Transcribe EVERY single lyric line and EVERY chord visible in this image without skipping lines or inventing chords.',
+    '8. Output ONLY valid JSON in this exact schema:',
     '{',
     '  "title": "string",',
     '  "artist": "string",',
@@ -79,11 +81,11 @@
     '  "lines": [',
     '    { "type": "section", "text": "Intro" },',
     '    { "type": "instrumental", "text": "| D | D | G | G |" },',
-    '    { "type": "lyric", "text": "โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ", "chords": [',
-    '      { "chord": "Em", "above": "โอ้", "pos": 0.00 },',
-    '      { "chord": "Bm", "above": "ดั่ง", "pos": 0.20 },',
-    '      { "chord": "G", "above": "เมือง", "pos": 0.48 },',
-    '      { "chord": "A", "above": "แค่", "pos": 0.78 }',
+    '    { "type": "lyric", "text": "โอ้เวลา ดั่งหยุดเคลื่อนไหว เมืองนี้ไม่เหงาอีกต่อไป แค่วันนี้ฉันมีเธอ", "x0": 1.0, "x1": 18.6, "chords": [',
+    '      { "chord": "Em", "x": 1.0, "before": "", "above": "โอ้" },',
+    '      { "chord": "Bm", "x": 4.6, "before": "เวลา ", "above": "ดั่ง" },',
+    '      { "chord": "G", "x": 9.8, "before": "ไหว ", "above": "เมือง" },',
+    '      { "chord": "A", "x": 14.8, "before": "ไป ", "above": "แค่" }',
     '    ] }',
     '  ]',
     '}',
@@ -626,33 +628,141 @@
     return { stripped: stripped, map: map };
   }
 
+  const THAI_NARROW_CHAR_RE = /[\u0E30\u0E32\u0E33\u0E40\u0E43\u0E44\u0E45\u0E46\u0E2F]/;
+  const THAI_WIDE_CHAR_RE = /[ฌญณฒฆษฬพฟผฝมแ]/;
+
+  function getThaiCharVisualWidth(ch) {
+    if (!ch || THAI_COMBINING_RE.test(ch)) return 0;
+    if (ch === ' ') return 0.52;
+    if (THAI_NARROW_CHAR_RE.test(ch)) return 0.72;
+    if (THAI_WIDE_CHAR_RE.test(ch)) return 1.2;
+    if (THAI_CHAR_RE.test(ch)) return 1.0;
+    if (/[ilIjtfr1.,:;!|()\[\]'\-]/.test(ch)) return 0.55;
+    if (/[WMmw]/.test(ch)) return 1.25;
+    return 0.85;
+  }
+
+  function measureProportionalVisualWidth(str) {
+    if (!str) return 0;
+    let total = 0;
+    for (let i = 0; i < str.length; i++) {
+      total += getThaiCharVisualWidth(str[i]);
+    }
+    return total;
+  }
+
+  function proportionalFracToStringIndex(str, frac) {
+    if (!str || frac <= 0) return 0;
+    if (frac >= 1) return str.length;
+    const totalW = measureProportionalVisualWidth(str);
+    if (totalW <= 0) return 0;
+    const targetW = frac * totalW;
+    let acc = 0;
+    let idx = 0;
+    while (idx < str.length) {
+      const chW = getThaiCharVisualWidth(str[idx]);
+      if (acc + chW * 0.5 >= targetW) break;
+      acc += chW;
+      idx++;
+      while (idx < str.length && THAI_COMBINING_RE.test(str[idx])) {
+        idx++;
+      }
+    }
+    return snapIndexToThaiSyllableStart(str, idx, 2);
+  }
+
   /**
-   * Resolves a single structured chord anchor `{ chord, above, pos }` to an exact string index
-   * inside `lyricText`, fusing substring/fuzzy Thai syllable matching with normalized horizontal
-   * position `pos` (0.00-1.00) and Thai syllable boundary snapping.
+   * Resolves a single structured chord anchor `{ chord, x, before, above, pos }` to a pixel-exact
+   * string index inside `lyricText`, fusing:
+   *  1) `before + above` exact/fuzzy split-point match (unambiguous, no over-snapping)
+   *  2) `above` exact/tone-insensitive match disambiguated by ruler `x` relative to `[x0, x1]`
+   *  3) Thai proportional visual width projection from `(x - x0) / (x1 - x0)` or `pos`
    */
-  function resolveStructuredChordPosition(lyricText, chordItem, minStrIdx, visualLen) {
+  function resolveStructuredChordPosition(lyricText, chordItem, minStrIdx, visualLen, lineBounds) {
+    const xRaw = chordItem && typeof chordItem.x === 'number' && isFinite(chordItem.x)
+      ? chordItem.x
+      : null;
     const posRaw = chordItem && typeof chordItem.pos === 'number' && isFinite(chordItem.pos)
       ? chordItem.pos
       : null;
+
+    // Compute normalized fraction along THIS lyric line from 0-20 ruler (x0..x1) if available,
+    // otherwise fall back to legacy `pos` (0.00..1.00).
+    let frac = null;
+    if (
+      xRaw !== null &&
+      lineBounds &&
+      typeof lineBounds.x0 === 'number' && isFinite(lineBounds.x0) &&
+      typeof lineBounds.x1 === 'number' && isFinite(lineBounds.x1) &&
+      lineBounds.x1 > lineBounds.x0 + 0.3
+    ) {
+      frac = (xRaw - lineBounds.x0) / (lineBounds.x1 - lineBounds.x0);
+    } else if (posRaw !== null) {
+      frac = posRaw;
+    }
+
+    const beforeRaw = typeof (chordItem && chordItem.before) === 'string' ? chordItem.before : '';
     const anchor = String((chordItem && (chordItem.above || chordItem.syllable || chordItem.word)) || '').trim();
 
-    if (posRaw !== null && posRaw >= 1.02) {
+    if (frac !== null && frac >= 1.03) {
       return { strIdx: lyricText.length, trailing: true };
     }
-    if (!anchor && posRaw !== null && posRaw >= 0.96) {
+    if (!anchor && frac !== null && frac >= 0.96) {
       return { strIdx: lyricText.length, trailing: true };
     }
 
-    const expectedCol = posRaw !== null
-      ? Math.max(0, Math.min(visualLen, Math.round(posRaw * visualLen)))
+    const totalPropW = Math.max(1, measureProportionalVisualWidth(lyricText));
+    const expectedPropW = frac !== null
+      ? Math.max(0, Math.min(totalPropW, frac * totalPropW))
       : -1;
 
     let matchedIdx = -1;
+    let exactAnchorMatched = false;
 
-    if (anchor) {
+    // Priority 1: `before + above` verbatim join match (locks exact split point even with repeated words)
+    if (beforeRaw && anchor) {
+      const joinedCandidates = [];
+      const joined = beforeRaw + anchor;
+      let sFrom = Math.max(0, minStrIdx - beforeRaw.length);
+      while (sFrom <= lyricText.length - joined.length) {
+        const found = lyricText.indexOf(joined, sFrom);
+        if (found === -1) break;
+        const splitIdx = found + beforeRaw.length;
+        if (splitIdx >= minStrIdx) joinedCandidates.push(splitIdx);
+        sFrom = found + 1;
+      }
+      // Also try trimmed `beforeRaw` + optional space + `anchor`
+      if (joinedCandidates.length === 0 && beforeRaw.trim()) {
+        const bTrim = beforeRaw.trim();
+        const altJoined = bTrim + ' ' + anchor;
+        let s2 = Math.max(0, minStrIdx - bTrim.length - 1);
+        while (s2 <= lyricText.length - altJoined.length) {
+          const found = lyricText.indexOf(altJoined, s2);
+          if (found === -1) break;
+          const splitIdx = found + bTrim.length + 1;
+          if (splitIdx >= minStrIdx) joinedCandidates.push(splitIdx);
+          s2 = found + 1;
+        }
+      }
+      if (joinedCandidates.length > 0) {
+        if (expectedPropW >= 0 && joinedCandidates.length > 1) {
+          let best = joinedCandidates[0];
+          let bestD = Infinity;
+          for (let i = 0; i < joinedCandidates.length; i++) {
+            const d = Math.abs(measureProportionalVisualWidth(lyricText.slice(0, joinedCandidates[i])) - expectedPropW);
+            if (d < bestD) { bestD = d; best = joinedCandidates[i]; }
+          }
+          matchedIdx = best;
+        } else {
+          matchedIdx = joinedCandidates[0];
+        }
+        exactAnchorMatched = true;
+      }
+    }
+
+    // Priority 2: `above` exact / tone-insensitive fuzzy match disambiguated by proportional width
+    if (matchedIdx < 0 && anchor) {
       const candidates = [];
-      // 1) Exact substring matches at or after minStrIdx
       let searchFrom = Math.max(0, minStrIdx);
       while (searchFrom <= lyricText.length - anchor.length) {
         const found = lyricText.indexOf(anchor, searchFrom);
@@ -661,7 +771,6 @@
         searchFrom = found + 1;
       }
 
-      // 2) Fuzzy match ignoring Thai tone/combining marks if exact match missed
       if (candidates.length === 0) {
         const baseText = stripThaiCombiningWithMap(lyricText);
         const baseAnchor = stripThaiCombiningWithMap(anchor).stripped;
@@ -677,7 +786,6 @@
         }
       }
 
-      // 3) Prefix fallback (first 2 visual chars of anchor)
       if (candidates.length === 0 && countVisualChars(anchor) > 2) {
         const prefixEnd = visualColToStringIndex(anchor, 2);
         const prefix = anchor.slice(0, Math.max(2, prefixEnd));
@@ -693,36 +801,41 @@
       }
 
       if (candidates.length > 0) {
-        if (expectedCol >= 0) {
+        if (expectedPropW >= 0) {
           let bestCand = candidates[0];
           let bestDist = Infinity;
           for (let i = 0; i < candidates.length; i++) {
-            const col = countVisualChars(lyricText.slice(0, candidates[i]));
-            const dist = Math.abs(col - expectedCol);
+            const w = measureProportionalVisualWidth(lyricText.slice(0, candidates[i]));
+            const dist = Math.abs(w - expectedPropW);
             if (dist < bestDist) {
               bestDist = dist;
               bestCand = candidates[i];
             }
           }
-          const maxAllowedDist = Math.max(8, Math.round(visualLen * 0.4));
+          const maxAllowedDist = Math.max(7, totalPropW * 0.35);
           if (bestDist <= maxAllowedDist) {
             matchedIdx = bestCand;
+            exactAnchorMatched = true;
           }
         } else {
           matchedIdx = candidates[0];
+          exactAnchorMatched = true;
         }
       }
     }
 
+    // Priority 3: Geometric fallback using proportional Thai character widths
     if (matchedIdx < 0) {
-      if (expectedCol >= 0) {
-        matchedIdx = visualColToStringIndex(lyricText, expectedCol);
+      if (frac !== null) {
+        matchedIdx = proportionalFracToStringIndex(lyricText, frac);
       } else {
         matchedIdx = minStrIdx;
       }
     }
 
-    let snapped = snapIndexToThaiSyllableStart(lyricText, matchedIdx, 2);
+    // When `before+above` or `above` matched cleanly, use maxShift=0 so we only protect
+    // leading vowels / combining marks / clusters without drifting away from the exact syllable.
+    let snapped = snapIndexToThaiSyllableStart(lyricText, matchedIdx, exactAnchorMatched ? 0 : 2);
     if (snapped < minStrIdx) {
       snapped = Math.min(lyricText.length, minStrIdx);
     }
@@ -779,6 +892,10 @@
       }
 
       const visualLen = countVisualChars(lyricText);
+      const lineBounds = {
+        x0: typeof item.x0 === 'number' ? item.x0 : null,
+        x1: typeof item.x1 === 'number' ? item.x1 : null
+      };
       const placements = [];
       let minStrIdx = 0;
 
@@ -788,7 +905,7 @@
         const normChord = normalizeOcrChordToken(rawChord || '');
         if (!isChordToken(normChord)) continue;
 
-        const resolved = resolveStructuredChordPosition(lyricText, chObj, minStrIdx, visualLen);
+        const resolved = resolveStructuredChordPosition(lyricText, chObj, minStrIdx, visualLen, lineBounds);
         placements.push({
           chord: normChord,
           strIdx: resolved.strIdx,
@@ -1928,67 +2045,254 @@
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
-  async function optimizeImageBlobForVision(blob) {
-    if (!(typeof Blob !== 'undefined' && blob instanceof Blob)) return blob;
+  function drawNumberedRulerOnSlice(ctx, targetW, sliceContentH, rulerH, isDarkBg) {
+    const totalH = sliceContentH + rulerH * 2;
+    ctx.save();
+
+    // Tinted ruler bars at top and bottom (outside the chord sheet content area)
+    ctx.fillStyle = isDarkBg ? 'rgba(15, 23, 42, 0.92)' : 'rgba(239, 246, 255, 0.96)';
+    ctx.fillRect(0, 0, targetW, rulerH);
+    ctx.fillRect(0, totalH - rulerH, targetW, rulerH);
+
+    // Subtle horizontal separator between ruler bar and sheet
+    ctx.strokeStyle = isDarkBg ? 'rgba(56, 189, 248, 0.35)' : 'rgba(37, 99, 235, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, rulerH - 0.5);
+    ctx.lineTo(targetW, rulerH - 0.5);
+    ctx.moveTo(0, totalH - rulerH + 0.5);
+    ctx.lineTo(targetW, totalH - rulerH + 0.5);
+    ctx.stroke();
+
+    // Draw 0..20 vertical plumb lines & crisp column numbers
+    const fontSize = Math.max(10, Math.min(13, Math.round(targetW / 72)));
+    ctx.font = 'bold ' + fontSize + 'px ui-monospace, SFMono-Regular, Consolas, monospace';
+    ctx.textBaseline = 'middle';
+
+    for (let col = 0; col <= 20; col++) {
+      const rawX = (targetW * col) / 20;
+      const lineX = Math.max(0.5, Math.min(targetW - 0.5, Math.round(rawX) + 0.5));
+      const isMajor = col % 2 === 0;
+
+      // Vertical plumb line through the sheet content
+      if (col > 0 && col < 20) {
+        ctx.strokeStyle = isDarkBg
+          ? (isMajor ? 'rgba(56, 189, 248, 0.17)' : 'rgba(56, 189, 248, 0.08)')
+          : (isMajor ? 'rgba(37, 99, 235, 0.16)' : 'rgba(37, 99, 235, 0.08)');
+        ctx.beginPath();
+        ctx.moveTo(lineX, rulerH);
+        ctx.lineTo(lineX, totalH - rulerH);
+        ctx.stroke();
+      }
+
+      // Tick mark inside ruler bars
+      ctx.strokeStyle = isDarkBg ? 'rgba(125, 211, 252, 0.7)' : 'rgba(29, 78, 216, 0.65)';
+      ctx.beginPath();
+      ctx.moveTo(lineX, rulerH - 4);
+      ctx.lineTo(lineX, rulerH);
+      ctx.moveTo(lineX, totalH - rulerH);
+      ctx.lineTo(lineX, totalH - rulerH + 4);
+      ctx.stroke();
+
+      // Column number label
+      ctx.fillStyle = isDarkBg ? '#7dd3fc' : '#1d4ed8';
+      ctx.textAlign = col === 0 ? 'left' : (col === 20 ? 'right' : 'center');
+      const labelX = col === 0 ? 3 : (col === 20 ? targetW - 3 : rawX);
+      ctx.fillText(String(col), labelX, Math.round(rulerH * 0.45));
+      ctx.fillText(String(col), labelX, totalH - Math.round(rulerH * 0.45));
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Finds the widest blank horizontal row band near `idealY` so we cut ONLY between stanzas
+   * or lyric-to-next-chord gaps (never between a chord line and its own lyric line).
+   */
+  function findCleanHorizontalCutY(ctx, width, height, idealY, isDarkBg) {
+    const searchRadius = Math.min(200, Math.round(height * 0.12));
+    const yStart = Math.max(40, idealY - searchRadius);
+    const yEnd = Math.min(height - 40, idealY + searchRadius);
+    if (yEnd <= yStart) return idealY;
+
+    let imgData;
+    try {
+      imgData = ctx.getImageData(0, yStart, width, yEnd - yStart).data;
+    } catch (_e) {
+      return idealY;
+    }
+
+    const stepX = Math.max(2, Math.floor(width / 200));
+    const bandHeight = yEnd - yStart;
+    let bestRunStart = -1;
+    let bestRunLen = 0;
+    let curRunStart = -1;
+    let curRunLen = 0;
+
+    for (let dy = 0; dy < bandHeight; dy++) {
+      const rowOffset = dy * width * 4;
+      let nonBg = 0;
+      let sampled = 0;
+      for (let x = 0; x < width; x += stepX) {
+        const idx = rowOffset + x * 4;
+        const luma = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+        const isBg = isDarkBg ? luma < 40 : luma > 232;
+        if (!isBg) nonBg++;
+        sampled++;
+      }
+      const isBlankRow = sampled > 0 && nonBg / sampled <= 0.015;
+      if (isBlankRow) {
+        if (curRunStart < 0) curRunStart = dy;
+        curRunLen++;
+        if (curRunLen > bestRunLen) {
+          bestRunLen = curRunLen;
+          bestRunStart = curRunStart;
+        }
+      } else {
+        curRunStart = -1;
+        curRunLen = 0;
+      }
+    }
+
+    if (bestRunStart >= 0 && bestRunLen >= 6) {
+      return yStart + bestRunStart + Math.floor(bestRunLen / 2);
+    }
+    return idealY;
+  }
+
+  /**
+   * Prepares 1..3 crisp horizontal slices of a chord sheet for Vision AI, each equipped with
+   * a numbered 0-20 vertical ruler at top & bottom. Tall sheets (>1550px, ratio >1.75) are
+   * sliced at clean whitespace gaps so Gemini sees Thai syllables at 2-3x sharper resolution.
+   */
+  async function prepareVisionImageSlices(blob) {
+    if (!(typeof Blob !== 'undefined' && blob instanceof Blob)) return [blob];
     if (typeof document === 'undefined' || typeof Image === 'undefined' || typeof URL === 'undefined') {
-      return blob;
+      return [blob];
     }
     try {
       const img = await loadBlobAsImage(blob);
       const w = img.naturalWidth || img.width || 0;
       const h = img.naturalHeight || img.height || 0;
-      if (!w || !h) return blob;
+      if (!w || !h) return [blob];
 
-      // Preserve horizontal crispness on tall vertical chord sheets (e.g. 800x3000)
-      // instead of squishing width to fit a tiny square bound.
       const maxW = 1600;
-      const maxH = 3200;
-      const scale = Math.min(1, maxW / w, maxH / h);
+      const scale = Math.min(1, maxW / w);
       const targetW = Math.max(1, Math.round(w * scale));
       const targetH = Math.max(1, Math.round(h * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return blob;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
 
-      // Detect whether sheet background is dark or light from top-left pixel
+      const masterCanvas = document.createElement('canvas');
+      masterCanvas.width = targetW;
+      masterCanvas.height = targetH;
+      const masterCtx = masterCanvas.getContext('2d');
+      if (!masterCtx) return [blob];
+      masterCtx.fillStyle = '#ffffff';
+      masterCtx.fillRect(0, 0, targetW, targetH);
+      masterCtx.drawImage(img, 0, 0, targetW, targetH);
+
       let isDarkBg = false;
       try {
-        const px = ctx.getImageData(2, 2, 1, 1).data;
+        const px = masterCtx.getImageData(2, 2, 1, 1).data;
         const luma = 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
         isDarkBg = luma < 110;
       } catch (_e) {}
 
-      // Overlay ultra-faint vertical plumb-line guides every 5% width (0.05..0.95)
-      // so Vision AI can drop straight vertical lines from each chord to the exact syllable below.
-      ctx.save();
-      ctx.lineWidth = 1;
-      for (let step = 1; step < 20; step++) {
-        const x = Math.round((targetW * step) / 20) + 0.5;
-        const isMajor = step % 5 === 0;
-        ctx.strokeStyle = isDarkBg
-          ? (isMajor ? 'rgba(56, 189, 248, 0.18)' : 'rgba(56, 189, 248, 0.09)')
-          : (isMajor ? 'rgba(37, 99, 235, 0.16)' : 'rgba(37, 99, 235, 0.08)');
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, targetH);
-        ctx.stroke();
+      // Determine slice ranges
+      const ranges = [];
+      if (targetH > 1550 && targetH / targetW > 1.75) {
+        const numSlices = Math.min(3, Math.ceil(targetH / 1200));
+        let prevY = 0;
+        for (let k = 1; k < numSlices; k++) {
+          const idealY = Math.round((targetH * k) / numSlices);
+          const cutY = findCleanHorizontalCutY(masterCtx, targetW, targetH, idealY, isDarkBg);
+          if (cutY > prevY + 200 && cutY < targetH - 200) {
+            ranges.push({ y0: prevY, y1: cutY });
+            prevY = cutY;
+          }
+        }
+        ranges.push({ y0: prevY, y1: targetH });
+      } else {
+        ranges.push({ y0: 0, y1: targetH });
       }
-      ctx.restore();
 
-      const mimeOut = blob.size <= 900 * 1024 ? 'image/png' : 'image/jpeg';
-      const optimized = await new Promise(function (resolve) {
-        canvas.toBlob(function (out) { resolve(out || null); }, mimeOut, 0.92);
-      });
-      if (optimized && optimized.size > 0) {
-        return optimized;
+      const RULER_H = 26;
+      const sliceBlobs = [];
+      for (let i = 0; i < ranges.length; i++) {
+        const r = ranges[i];
+        const sliceContentH = Math.max(1, r.y1 - r.y0);
+        const sliceCanvas = document.createElement('canvas');
+        sliceCanvas.width = targetW;
+        sliceCanvas.height = sliceContentH + RULER_H * 2;
+        const sCtx = sliceCanvas.getContext('2d');
+        if (!sCtx) continue;
+
+        sCtx.fillStyle = isDarkBg ? '#111116' : '#ffffff';
+        sCtx.fillRect(0, 0, targetW, sliceCanvas.height);
+        sCtx.drawImage(masterCanvas, 0, r.y0, targetW, sliceContentH, 0, RULER_H, targetW, sliceContentH);
+        drawNumberedRulerOnSlice(sCtx, targetW, sliceContentH, RULER_H, isDarkBg);
+
+        const mimeOut = (targetW * sliceCanvas.height <= 1400000) ? 'image/png' : 'image/jpeg';
+        const outBlob = await new Promise(function (resolve) {
+          sliceCanvas.toBlob(function (b) { resolve(b || null); }, mimeOut, 0.93);
+        });
+        if (outBlob && outBlob.size > 0) {
+          sliceBlobs.push(outBlob);
+        }
       }
+
+      if (sliceBlobs.length > 0) return sliceBlobs;
     } catch (_e) {}
-    return blob;
+    return [blob];
+  }
+
+  async function optimizeImageBlobForVision(blob) {
+    const slices = await prepareVisionImageSlices(blob);
+    return slices[0] || blob;
+  }
+
+  function mergeVisionSlicePayloads(payloads) {
+    const valid = (Array.isArray(payloads) ? payloads : []).filter(Boolean);
+    if (!valid.length) return null;
+    if (valid.length === 1) return valid[0];
+
+    let title = '';
+    let artist = '';
+    let originalKey = '';
+    let provider = '';
+    let modelUsed = '';
+    const mergedLines = [];
+    const fallbackChunks = [];
+
+    for (let i = 0; i < valid.length; i++) {
+      const p = valid[i];
+      if (!title && p.title) title = String(p.title).trim();
+      if (!artist && p.artist) artist = String(p.artist).trim();
+      if (!originalKey && p.original_key) originalKey = String(p.original_key).trim();
+      if (!provider && p.provider) provider = p.provider;
+      if (!modelUsed && p.modelUsed) modelUsed = p.modelUsed;
+
+      if (Array.isArray(p.lines) && p.lines.length > 0) {
+        for (let j = 0; j < p.lines.length; j++) {
+          mergedLines.push(p.lines[j]);
+        }
+      } else if (typeof p.chordpro_content === 'string' && p.chordpro_content.trim()) {
+        fallbackChunks.push(p.chordpro_content.trim());
+      }
+    }
+
+    const merged = {
+      title: title,
+      artist: artist,
+      original_key: originalKey,
+      provider: provider || modelUsed || 'vision-ai',
+      modelUsed: modelUsed || provider || 'vision-ai'
+    };
+    if (mergedLines.length > 0) {
+      merged.lines = mergedLines;
+      merged.chordpro_content = buildChordProFromStructuredLines(mergedLines);
+    } else if (fallbackChunks.length > 0) {
+      merged.chordpro_content = fallbackChunks.join('\n');
+    }
+    return merged;
   }
 
   function blobToBase64(blob) {
@@ -2354,7 +2658,8 @@
                 responseMimeType: 'application/json'
               };
               if (model.includes('2.5')) {
-                genConfig.thinkingConfig = { thinkingBudget: withThinking ? 2048 : 0 };
+                const budget = model.includes('lite') ? 2048 : 4096;
+                genConfig.thinkingConfig = { thinkingBudget: withThinking ? budget : 0 };
               }
 
               const res = await fetchWithTimeout(url, {
@@ -2366,12 +2671,12 @@
                     role: 'user',
                     parts: [
                       { inlineData: { mimeType: mimeType || 'image/png', data: base64Data } },
-                      { text: 'Transcribe this Thai chord sheet image with pinpoint chord-over-syllable alignment using the exact structured JSON schema.' }
+                      { text: 'Use the numbered 0-20 vertical ruler to measure x0, x1, and each chord x position, and verify before+above appears verbatim in each Thai lyric line. Output only the exact JSON schema.' }
                     ]
                   }],
                   generationConfig: genConfig
                 })
-              }, 65000);
+              }, 75000);
 
               if (res.ok) {
                 const data = await res.json();
@@ -2585,11 +2890,17 @@
       ? (trimmedKey.startsWith('sk-') ? 'openai' : (trimmedKey ? 'gemini' : 'auto'))
       : cfg.provider;
 
-    const preparedBlob = effectiveProvider === 'typhoon'
-      ? await optimizeImageBlobForTyphoon(imageBlob)
-      : await optimizeImageBlobForVision(imageBlob);
-    const base64 = await blobToBase64(preparedBlob);
-    const mimeType = preparedBlob.type || 'image/png';
+    const sliceBlobs = effectiveProvider === 'typhoon'
+      ? [await optimizeImageBlobForTyphoon(imageBlob)]
+      : await prepareVisionImageSlices(imageBlob);
+    const encodedSlices = [];
+    for (let si = 0; si < sliceBlobs.length; si++) {
+      const sbBlob = sliceBlobs[si];
+      encodedSlices.push({
+        base64: await blobToBase64(sbBlob),
+        mimeType: sbBlob.type || 'image/png'
+      });
+    }
 
     if (trimmedKey && (effectiveProvider === 'gemini' || effectiveProvider === 'openai' || effectiveProvider === 'typhoon')) {
       const rawModel = String(cfg.model || '').trim();
@@ -2609,83 +2920,110 @@
       const providerLabel = effectiveProvider === 'typhoon'
         ? 'Typhoon OCR'
         : (effectiveProvider === 'gemini' ? 'Gemini Flash' : 'OpenAI');
-      context.onProgress('กำลังส่งภาพให้ ' + providerLabel + ' แกะเป็น ChordPro...', 45);
+      const sliceNote = encodedSlices.length > 1 ? ' (' + encodedSlices.length + ' ช่วงความละเอียดสูง)' : '';
+      context.onProgress('กำลังส่งภาพให้ ' + providerLabel + sliceNote + ' แกะตำแหน่งคอร์ด...', 45);
       try {
-        return await invokeDirectVisionApi(activeCfg, context.systemPrompt, base64, mimeType);
+        if (encodedSlices.length === 1) {
+          return await invokeDirectVisionApi(activeCfg, context.systemPrompt, encodedSlices[0].base64, encodedSlices[0].mimeType);
+        }
+        const results = await Promise.all(encodedSlices.map(function (sl) {
+          return invokeDirectVisionApi(activeCfg, context.systemPrompt, sl.base64, sl.mimeType);
+        }));
+        const merged = mergeVisionSlicePayloads(results);
+        if (merged) return merged;
       } catch (directErr) {
         context.lastVisionError = directErr && directErr.message ? directErr.message : String(directErr);
         console.warn('[Direct Vision AI error]', directErr);
       }
     }
 
-    // 3) Supabase Edge Function `parse-chord-image` with automatic retry
+    // 3) Supabase Edge Function `parse-chord-image` with automatic retry (supports parallel slices)
     const sb = backendDeps.getSupabase();
     if (sb && sb.functions && typeof sb.functions.invoke === 'function') {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          context.onProgress(
-            attempt === 0
-              ? 'กำลังส่งภาพไปยัง Vision AI (Edge Function)...'
-              : 'กำลังเชื่อมต่อ Vision AI ใหม่อีกครั้ง...',
-            attempt === 0 ? 40 : 48
-          );
-          const invokePromise = sb.functions.invoke('parse-chord-image', {
-            body: {
-              imageBase64: base64,
-              provider: effectiveProvider !== 'auto' ? effectiveProvider : undefined,
-              model: cfg.model || (effectiveProvider === 'typhoon' ? 'typhoon-ocr' : 'gemini-2.5-flash'),
-              mimeType: mimeType,
-              sourceDomain: context.sourceDomain,
-              song_title: (context.song && context.song.title) || '',
-              artist: (context.song && context.song.artist) || ''
+      const invokeEdgeForSlice = async function (sl, sliceIdx, totalSlices) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            if (sliceIdx === 0) {
+              const sliceTag = totalSlices > 1 ? ' (' + totalSlices + ' ช่วงความละเอียดสูง)' : '';
+              context.onProgress(
+                attempt === 0
+                  ? 'กำลังส่งภาพไปยัง Vision AI' + sliceTag + ' (Edge Function)...'
+                  : 'กำลังเชื่อมต่อ Vision AI ใหม่อีกครั้ง...',
+                attempt === 0 ? 40 : 48
+              );
             }
-          });
-          const timeoutPromise = new Promise(function (_resolve, reject) {
-            setTimeout(function () { reject(new Error('Edge Function timeout (70s)')); }, 70000);
-          });
-          const res = await Promise.race([invokePromise, timeoutPromise]);
+            const invokePromise = sb.functions.invoke('parse-chord-image', {
+              body: {
+                imageBase64: sl.base64,
+                provider: effectiveProvider !== 'auto' ? effectiveProvider : undefined,
+                model: cfg.model || (effectiveProvider === 'typhoon' ? 'typhoon-ocr' : 'gemini-2.5-flash'),
+                mimeType: sl.mimeType,
+                sourceDomain: context.sourceDomain,
+                song_title: (context.song && context.song.title) || '',
+                artist: (context.song && context.song.artist) || ''
+              }
+            });
+            const timeoutPromise = new Promise(function (_resolve, reject) {
+              setTimeout(function () { reject(new Error('Edge Function timeout (80s)')); }, 80000);
+            });
+            const res = await Promise.race([invokePromise, timeoutPromise]);
 
-          if (res.error) {
-            let detailedMsg = res.error && res.error.message ? res.error.message : JSON.stringify(res.error);
-            if (res.error.context) {
-              try {
-                const errJson = typeof res.error.context.json === 'function' ? await res.error.context.json() : null;
-                if (errJson && errJson.error) {
-                  detailedMsg = typeof errJson.error === 'string' ? errJson.error : JSON.stringify(errJson.error);
-                }
-              } catch (_) {
+            if (res.error) {
+              let detailedMsg = res.error && res.error.message ? res.error.message : JSON.stringify(res.error);
+              if (res.error.context) {
                 try {
-                  const errTxt = typeof res.error.context.text === 'function' ? await res.error.context.text() : '';
-                  if (errTxt) detailedMsg = errTxt;
-                } catch (_) {}
+                  const errJson = typeof res.error.context.json === 'function' ? await res.error.context.json() : null;
+                  if (errJson && errJson.error) {
+                    detailedMsg = typeof errJson.error === 'string' ? errJson.error : JSON.stringify(errJson.error);
+                  }
+                } catch (_) {
+                  try {
+                    const errTxt = typeof res.error.context.text === 'function' ? await res.error.context.text() : '';
+                    if (errTxt) detailedMsg = errTxt;
+                  } catch (_) {}
+                }
+              }
+              context.lastVisionError = detailedMsg;
+              console.warn('[Vision AI Edge Function Warning]', detailedMsg);
+              if (attempt === 0 && !String(detailedMsg).includes('VISION_KEY_NOT_CONFIGURED')) {
+                await delayMs(900);
+                continue;
               }
             }
-            context.lastVisionError = detailedMsg;
-            console.warn('[Vision AI Edge Function Warning]', detailedMsg);
-            if (attempt === 0 && !String(detailedMsg).includes('VISION_KEY_NOT_CONFIGURED')) {
+            if (!res.error && res.data) {
+              const payload = (res.data.data && (res.data.data.chordpro_content || Array.isArray(res.data.data.lines)))
+                ? res.data.data
+                : res.data;
+              if (payload && (payload.chordpro_content || Array.isArray(payload.lines))) {
+                return payload;
+              }
+              if (res.data.error) {
+                context.lastVisionError = typeof res.data.error === 'string' ? res.data.error : JSON.stringify(res.data.error);
+              }
+            }
+            break;
+          } catch (_edgeErr) {
+            context.lastVisionError = _edgeErr && _edgeErr.message ? _edgeErr.message : String(_edgeErr);
+            console.warn('[Vision AI Network/Edge exception]', _edgeErr);
+            if (attempt === 0) {
               await delayMs(900);
               continue;
             }
           }
-          if (!res.error && res.data) {
-            const payload = (res.data.data && (res.data.data.chordpro_content || Array.isArray(res.data.data.lines)))
-              ? res.data.data
-              : res.data;
-            if (payload && (payload.chordpro_content || Array.isArray(payload.lines))) {
-              return payload;
-            }
-            if (res.data.error) {
-              context.lastVisionError = typeof res.data.error === 'string' ? res.data.error : JSON.stringify(res.data.error);
-            }
-          }
-          break;
-        } catch (_edgeErr) {
-          context.lastVisionError = _edgeErr && _edgeErr.message ? _edgeErr.message : String(_edgeErr);
-          console.warn('[Vision AI Network/Edge exception]', _edgeErr);
-          if (attempt === 0) {
-            await delayMs(900);
-            continue;
-          }
+        }
+        return null;
+      };
+
+      if (encodedSlices.length === 1) {
+        const single = await invokeEdgeForSlice(encodedSlices[0], 0, 1);
+        if (single) return single;
+      } else {
+        const slicePayloads = await Promise.all(encodedSlices.map(function (sl, idx) {
+          return invokeEdgeForSlice(sl, idx, encodedSlices.length);
+        }));
+        if (slicePayloads.every(Boolean)) {
+          const mergedEdge = mergeVisionSlicePayloads(slicePayloads);
+          if (mergedEdge) return mergedEdge;
         }
       }
     }
@@ -3794,7 +4132,9 @@
     getThaiSyllableStarts: getThaiSyllableStarts,
     snapIndexToThaiSyllableStart: snapIndexToThaiSyllableStart,
     normalizeThaiLeadingVowelChords: normalizeThaiLeadingVowelChords,
+    measureProportionalVisualWidth: measureProportionalVisualWidth,
     buildChordProFromStructuredLines: buildChordProFromStructuredLines,
+    mergeVisionSlicePayloads: mergeVisionSlicePayloads,
     alignOcrDataToChordSheet: alignOcrDataToChordSheet,
     parseRawTextToAlignedSheet: parseRawTextToAlignedSheet,
 

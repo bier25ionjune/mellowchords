@@ -226,7 +226,8 @@
   font-size: 0.88em;
   font-weight: 800;
   line-height: 1.25;
-  padding: 1px 6px;
+  padding: 1px 5px;
+  margin-left: -2px;
   border-radius: 5px;
   cursor: pointer;
   transition: background-color 0.12s ease, transform 0.1s ease, border-color 0.12s ease;

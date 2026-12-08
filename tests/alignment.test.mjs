@@ -176,3 +176,63 @@ test('parseChordImage converts raw Typhoon plain text returned by Edge/Vision in
   assert.ok(result.chordpro_content.includes('[G]'), `expected ChordPro brackets, got: ${result.chordpro_content}`);
   assert.ok(result.chordpro_content.includes('[Bm7]'), `expected [Bm7] inline, got: ${result.chordpro_content}`);
 });
+
+test('buildChordProFromStructuredLines locks exact split point via before+above and 0-20 ruler x0/x1 on short lines', () => {
+  const lines = [
+    {
+      type: 'lyric',
+      // Short line occupying only columns 1.0..9.0 of the 0-20 ruler
+      text: 'โอ้เวลา เธอคือเวลา',
+      x0: 1.0,
+      x1: 9.0,
+      chords: [
+        { chord: 'Em', x: 1.0, before: '', above: 'โอ้' },
+        // Chord sits directly above "ลา" (2nd syllable of first "เวลา") — must NOT over-snap back to "เว"
+        { chord: 'Bm', x: 3.1, before: 'โอ้เว', above: 'ลา' },
+        // Chord sits near right end of short line (x=7.8 out of x0=1..x1=9 -> ~85% of lyric)
+        { chord: 'A', x: 7.8, before: 'คือ', above: 'เวลา' }
+      ]
+    }
+  ];
+
+  const cp = Parser.buildChordProFromStructuredLines(lines);
+  assert.equal(cp, '[Em]โอ้เว[Bm]ลา เธอคือ[A]เวลา');
+});
+
+test('mergeVisionSlicePayloads merges multi-slice Vision results in order preserving metadata', () => {
+  const merged = Parser.mergeVisionSlicePayloads([
+    {
+      title: 'เพียงสบตา',
+      artist: 'Demo',
+      original_key: 'G',
+      modelUsed: 'gemini-2.5-flash',
+      lines: [
+        { type: 'section', text: 'Verse 1' },
+        { type: 'lyric', text: 'โอ้เวลา ดั่งหยุดเคลื่อนไหว', x0: 1.0, x1: 14.0, chords: [
+          { chord: 'Em', x: 1.0, before: '', above: 'โอ้' },
+          { chord: 'Bm', x: 5.5, before: 'เวลา ', above: 'ดั่ง' }
+        ] }
+      ]
+    },
+    {
+      title: '',
+      artist: '',
+      original_key: '',
+      modelUsed: 'gemini-2.5-flash',
+      lines: [
+        { type: 'section', text: 'Chorus' },
+        { type: 'lyric', text: 'แค่วันนี้ฉันมีเธอ', x0: 1.0, x1: 11.0, chords: [
+          { chord: 'G', x: 1.0, before: '', above: 'แค่' },
+          { chord: 'A', x: 9.2, before: 'ฉันมี', above: 'เธอ' }
+        ] }
+      ]
+    }
+  ]);
+
+  assert.equal(merged.title, 'เพียงสบตา');
+  assert.equal(merged.original_key, 'G');
+  assert.equal(
+    merged.chordpro_content,
+    '{comment: Verse 1}\n[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว\n{comment: Chorus}\n[G]แค่วันนี้ฉันมี[A]เธอ'
+  );
+});
