@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'mellowchords-v35';
+const CACHE_NAME = 'mellowchords-v36';
 const IMG_CACHE_NAME = 'mellowchords-imgs-v1';
 const MAX_IMG_CACHE = 250;
 const LOCAL_STATIC_ASSETS = [
@@ -153,6 +153,7 @@ self.addEventListener('fetch', event => {
     url.hostname.includes('supabase.co') ||
     (url.hostname.includes('googleapis.com') && url.hostname !== 'fonts.googleapis.com') ||
     url.hostname.includes('openai.com') ||
+    url.hostname.includes('opentyphoon.ai') ||
     url.hostname.includes('jina.ai') ||
     url.hostname.includes('lrclib.net') ||
     url.hostname.includes('allorigins') ||
