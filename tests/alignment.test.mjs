@@ -76,7 +76,7 @@ test('buildChordProFromStructuredLines aligns multi-chord Thai lines with exact 
   const cp = Parser.buildChordProFromStructuredLines(lines);
   assert.equal(
     cp,
-    '{comment: Chorus}\n[| D | D | G | G |]\n[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว [G]เมืองนี้ไม่เหงาอีกต่อไป [A]แค่วันนี้ฉันมีเธอ'
+    '{comment: Chorus}\n[| D | D | G | G |]\n\n[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว [G]เมืองนี้ไม่เหงาอีกต่อไป [A]แค่วันนี้ฉันมีเธอ'
   );
 });
 
@@ -233,7 +233,7 @@ test('mergeVisionSlicePayloads merges multi-slice Vision results in order preser
   assert.equal(merged.original_key, 'G');
   assert.equal(
     merged.chordpro_content,
-    '{comment: Verse 1}\n[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว\n{comment: Chorus}\n[G]แค่วันนี้ฉันมี[A]เธอ'
+    '{comment: Verse 1}\n[Em]โอ้เวลา [Bm]ดั่งหยุดเคลื่อนไหว\n\n{comment: Chorus}\n[G]แค่วันนี้ฉันมี[A]เธอ'
   );
 });
 

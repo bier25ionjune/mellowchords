@@ -396,11 +396,14 @@
 
       const STAR_STANZA_RE = /^(?:\[[^\[\]]+\]\s*)*\*{1,3}(?:\s|$|[\u0E00-\u0E7FA-Za-z])/;
       const REPEAT_STANZA_RE = /^\(\s*\*{1,3}(?:\s*,\s*\*{1,3})*\s*\)$/;
-      if ((STAR_STANZA_RE.test(trimmed) || REPEAT_STANZA_RE.test(trimmed)) && parsedLines.length > 0) {
+      const isRepeatLine = REPEAT_STANZA_RE.test(trimmed);
+      if ((STAR_STANZA_RE.test(trimmed) || isRepeatLine) && parsedLines.length > 0) {
         const prevNode = parsedLines[parsedLines.length - 1];
         if (prevNode && prevNode.type !== 'blank' && prevNode.type !== 'section') {
           parsedLines.push({ type: 'blank' });
         }
+      } else if (parsedLines.length > 0 && parsedLines[parsedLines.length - 1].type === 'instrumental') {
+        parsedLines.push({ type: 'blank' });
       }
 
       const segments = parseChordProLineToSegments(rawLine);
@@ -410,6 +413,10 @@
         parsedLines.push({ type: 'lyric_only', text: rawLine, sourceLineIdx: i });
       } else {
         parsedLines.push({ type: 'chord_lyric', segments: segments, sourceLineIdx: i });
+      }
+
+      if (isRepeatLine) {
+        parsedLines.push({ type: 'blank' });
       }
     }
 

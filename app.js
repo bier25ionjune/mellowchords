@@ -4727,12 +4727,21 @@ async function setLightboxViewMode(mode) {
 
   // Auto-parse on demand if not yet parsed
   if (!cp && Parser && typeof Parser.parseChordImage === 'function') {
-    if (lbChordMount) {
-      lbChordMount.innerHTML = '<div style="padding:36px;text-align:center;color:#fcd34d;font-weight:700">⚡ กำลังแกะคอร์ดจากรูปภาพเป็นคอร์ดข้อความ…</div>';
-    }
+    const setLbParseMsg = (txt) => {
+      if (lbChordMount) {
+        lbChordMount.innerHTML = '<div style="padding:36px;text-align:center;color:#fcd34d;font-weight:700">' + esc(txt) + '</div>';
+      }
+    };
+    setLbParseMsg('⚡ กำลังเตรียมรูปภาพสำหรับแกะคอร์ด…');
     try {
-      const srcImg = _lbActiveUrl || (Array.isArray(song.images) && song.images[0]) || '';
-      const parsed = await Parser.parseChordImage(srcImg, { songId: song.id, song });
+      const imgBlob = await resolveSongFirstImageForBatch(song, _lbActiveUrl);
+      if (!imgBlob) throw new Error('ไม่พบไฟล์ภาพคอร์ดต้นฉบับ');
+      const parsed = await Parser.parseChordImage(imgBlob, {
+        songId: song.id,
+        song,
+        fetchImageBlob: typeof fetchImageBlobForOcr === 'function' ? fetchImageBlobForOcr : undefined,
+        onProgress: (msg, pct) => setLbParseMsg('⚡ ' + (msg || 'กำลังแกะคอร์ด…') + (typeof pct === 'number' ? ' (' + pct + '%)' : ''))
+      });
       if (parsed && (parsed.chordpro_content || parsed.chordPro)) {
         cp = String(parsed.chordpro_content || parsed.chordPro).trim();
         song.chordpro_content = cp;
@@ -4750,7 +4759,7 @@ async function setLightboxViewMode(mode) {
             parsedChordSheet: parsed
           };
           saveBook(book);
-          if (cloudOn()) syncAll();
+          if (cloudOn()) syncAll().catch(() => {});
         }
       }
     } catch (err) {
@@ -4861,7 +4870,19 @@ if ($('#stageKeyReset')) $('#stageKeyReset').onclick = () => { if (current) setS
 if ($('#stageKeyUp')) $('#stageKeyUp').onclick = () => { if (current) setShift(current.shift + 1); };
 
 /* -------------------- Sequential 1-by-1 Batch Parse All Songs -------------------- */
-let _batchState = { running: false, paused: false, stopRequested: false, total: 0, done: 0, ok: 0, fail: 0, currentTitle: '' };
+let _batchState = {
+  running: false,
+  paused: false,
+  stopRequested: false,
+  total: 0,
+  done: 0,
+  ok: 0,
+  fail: 0,
+  currentTitle: '',
+  currentStep: '',
+  currentPct: 0,
+  lastError: ''
+};
 
 function renderBatchParseBar(showControlsOnly) {
   const bar = $('#batchParseBar');
@@ -4888,11 +4909,20 @@ function renderBatchParseBar(showControlsOnly) {
     return;
   }
 
-  const pct = _batchState.total > 0 ? Math.min(100, Math.round((_batchState.done / _batchState.total) * 100)) : 0;
+  const subFrac = _batchState.running ? Math.max(0, Math.min(1, (_batchState.currentPct || 0) / 100)) : 0;
+  const rawPct = _batchState.total > 0 ? Math.round(((_batchState.done + subFrac) / _batchState.total) * 100) : 0;
+  const pct = _batchState.running ? Math.max(3, Math.min(99, rawPct)) : Math.min(100, rawPct);
+
+  const stepDetail = _batchState.currentStep
+    ? (' — ' + esc(_batchState.currentStep) + (_batchState.currentPct ? ' (' + _batchState.currentPct + '%)' : ''))
+    : '';
+  const statsDetail = ' • สำเร็จ ' + _batchState.ok + (_batchState.fail ? ' • พลาด ' + _batchState.fail : '');
+  const errDetail = _batchState.lastError ? ('<div style="font-size:0.78rem;color:#fca5a5;margin-top:2px">ล่าสุด: ' + esc(_batchState.lastError) + '</div>') : '';
+
   const statusText = _batchState.running
     ? (_batchState.paused
-        ? ('⏸ หยุดชั่วคราว (' + _batchState.done + '/' + _batchState.total + ') • สำเร็จ ' + _batchState.ok + ' • พลาด ' + _batchState.fail)
-        : ('⚡ กำลังแกะเพลงที่ ' + Math.min(_batchState.done + 1, _batchState.total) + '/' + _batchState.total + ': ' + esc(_batchState.currentTitle)))
+        ? ('⏸ หยุดชั่วคราว (' + _batchState.done + '/' + _batchState.total + ')' + statsDetail)
+        : ('⚡ เพลงที่ ' + Math.min(_batchState.done + 1, _batchState.total) + '/' + _batchState.total + ': <b>' + esc(_batchState.currentTitle) + '</b>' + stepDetail + statsDetail))
     : ('✅ ทยอยแกะเสร็จแล้ว ' + _batchState.ok + '/' + _batchState.total + ' เพลง (พลาด ' + _batchState.fail + ') — บันทึกลงฐานข้อมูลแล้ว');
 
   bar.innerHTML =
@@ -4905,6 +4935,7 @@ function renderBatchParseBar(showControlsOnly) {
           : '<button type="button" id="batchCloseBtn" class="small ghost">✕ ปิด</button>') +
       '</div>' +
     '</div>' +
+    errDetail +
     '<div class="batchParseProgress"><div class="batchParseFill" style="width:' + pct + '%"></div></div>';
 
   if ($('#batchPauseBtn')) {
@@ -4925,25 +4956,38 @@ function renderBatchParseBar(showControlsOnly) {
   }
 }
 
-async function resolveSongFirstImageForBatch(song) {
-  if (!song || !Array.isArray(song.images) || !song.images.length) return null;
-  const first = song.images[0];
+async function resolveSongFirstImageForBatch(song, overrideUrl) {
+  const first = overrideUrl || (song && Array.isArray(song.images) && song.images[0]) || '';
   if (!first) return null;
-  if (/^https?:\/\//i.test(String(first)) || /^data:image\//i.test(String(first))) {
-    return String(first);
+
+  // 1) Direct URL / Data URL / Blob URL -> use app's CORS-safe fetchImageBlobForOcr
+  if (typeof first === 'string' && /^(https?:|data:|blob:)/i.test(first)) {
+    if (typeof fetchImageBlobForOcr === 'function') {
+      try {
+        const b = await fetchImageBlobForOcr(first);
+        if (b instanceof Blob) return b;
+      } catch {}
+    }
+    return first;
   }
-  if (typeof idbImgGet === 'function') {
+
+  // 2) IndexedDB / Supabase Storage image key (e.g. ct-img-5010) -> real getImg()
+  if (typeof getImg === 'function') {
     try {
-      const localBlob = await idbImgGet(first);
-      if (localBlob) return localBlob;
+      const localBlob = await getImg(first);
+      if (localBlob instanceof Blob) return localBlob;
     } catch {}
   }
-  if (typeof resolveImg === 'function') {
+
+  // 3) Fallback: if song.src is a chordtabs numeric page, try direct chordtabs PNG via CORS-safe fetcher
+  const ctMatch = String((song && song.src) || first).match(/(?:chordtabs\.in\.th\/|ct-img-)(\d+)/i);
+  if (ctMatch && typeof fetchImageBlobForOcr === 'function') {
     try {
-      const url = await resolveImg(first);
-      if (url) return url;
+      const b = await fetchImageBlobForOcr('https://chordtabs.in.th/img/nm/' + ctMatch[1] + '.png');
+      if (b instanceof Blob) return b;
     } catch {}
   }
+
   return null;
 }
 
@@ -4968,7 +5012,19 @@ async function runSequentialBatchParse(reparseAll) {
     return;
   }
 
-  _batchState = { running: true, paused: false, stopRequested: false, total: queue.length, done: 0, ok: 0, fail: 0, currentTitle: '' };
+  _batchState = {
+    running: true,
+    paused: false,
+    stopRequested: false,
+    total: queue.length,
+    done: 0,
+    ok: 0,
+    fail: 0,
+    currentTitle: '',
+    currentStep: 'กำลังเริ่มต้น…',
+    currentPct: 5,
+    lastError: ''
+  };
   renderBatchParseBar(false);
 
   for (let i = 0; i < queue.length; i++) {
@@ -4979,18 +5035,34 @@ async function runSequentialBatchParse(reparseAll) {
 
     const song = queue[i];
     _batchState.currentTitle = song.title || song.id;
+    _batchState.currentStep = 'กำลังโหลดรูปคอร์ด…';
+    _batchState.currentPct = 5;
     renderBatchParseBar(false);
 
     try {
-      const imgSrc = await resolveSongFirstImageForBatch(song);
-      if (!imgSrc) {
+      const imgBlob = await resolveSongFirstImageForBatch(song);
+      if (!imgBlob) {
         _batchState.fail++;
+        _batchState.lastError = (song.title || song.id) + ': ไม่พบไฟล์ภาพคอร์ด';
         _batchState.done++;
+        _batchState.currentPct = 0;
         renderBatchParseBar(false);
         continue;
       }
 
-      const parsed = await Parser.parseChordImage(imgSrc, { songId: song.id, song });
+      const parsed = await Parser.parseChordImage(imgBlob, {
+        songId: song.id,
+        song,
+        fetchImageBlob: typeof fetchImageBlobForOcr === 'function' ? fetchImageBlobForOcr : undefined,
+        onProgress: (msg, pct) => {
+          _batchState.currentStep = msg || 'กำลังแกะคอร์ด…';
+          if (typeof pct === 'number' && !isNaN(pct)) {
+            _batchState.currentPct = Math.max(5, Math.min(99, Math.round(pct)));
+          }
+          renderBatchParseBar(false);
+        }
+      });
+
       const cp = parsed && String(parsed.chordpro_content || parsed.chordPro || '').trim();
       if (cp) {
         const origKey = parsed.original_key || parsed.originalKey || song.original_key || song.key || 'C';
@@ -5015,24 +5087,30 @@ async function runSequentialBatchParse(reparseAll) {
           current.song.original_key = origKey;
           current.song.parsedChordSheet = parsed;
         }
+        // Non-blocking cloud sync so the next song starts smoothly
         if (cloudOn()) {
-          try { await syncAll(); } catch {}
+          syncAll().catch(() => {});
         }
         _batchState.ok++;
+        _batchState.lastError = '';
       } else {
         _batchState.fail++;
+        _batchState.lastError = (song.title || song.id) + ': แกะไม่ได้ข้อความคอร์ด';
       }
     } catch (err) {
       console.warn('[BatchParse] failed on', song.title, err);
       _batchState.fail++;
+      _batchState.lastError = (song.title || song.id) + ': ' + ((err && err.message) ? err.message.slice(0, 90) : 'เกิดข้อผิดพลาด');
     }
 
     _batchState.done++;
+    _batchState.currentPct = 0;
+    _batchState.currentStep = '';
     renderBatchParseBar(false);
 
     // Gentle cooldown between songs to protect API rate limits
     if (i + 1 < queue.length && !_batchState.stopRequested) {
-      await new Promise(r => setTimeout(r, 1200));
+      await new Promise(r => setTimeout(r, 900));
     }
   }
 

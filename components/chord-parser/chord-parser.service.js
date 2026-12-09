@@ -1006,8 +1006,10 @@
   }
 
   /**
-   * Ensures a clear blank line (stanza break) before lines starting with repeat/chorus markers
-   * such as `*`, `**`, `***` (with or without leading `[Chord]`) or standalone `(*)`, `(**,*)`.
+   * Formats ChordPro stanza breaks to match Chordtabs layout:
+   * - Blank line before section headers (`{comment: ...}`), `*` / `**` / `***` stanzas, and `(*)` / `(**,*)` repeat markers
+   * - Blank line after instrumental progression bars (`[| ... |]`) and standalone `(*)` repeat markers
+   * - Never creates duplicate consecutive blank lines
    */
   function formatChordProStanzaSpacing(chordProText) {
     if (!chordProText) return '';
@@ -1015,22 +1017,34 @@
     const out = [];
     const STAR_SECTION_RE = /^(?:\[[^\[\]]+\]\s*)*\*{1,3}(?:\s|$|[\u0E00-\u0E7FA-Za-z])/;
     const REPEAT_REF_RE = /^\(\s*\*{1,3}(?:\s*,\s*\*{1,3})*\s*\)$/;
+    const INSTRU_LINE_RE = /^\[[^\[\]]*\|[^\[\]]*\](?:\s*(?:x\d+|\(\d+x\)))?$/i;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const trimmed = line.trim();
-      const isStanzaStart = STAR_SECTION_RE.test(trimmed) || REPEAT_REF_RE.test(trimmed);
+      const isStar = STAR_SECTION_RE.test(trimmed);
+      const isRepeat = REPEAT_REF_RE.test(trimmed);
+      const isSection = CHORDPRO_COMMENT_RE.test(trimmed);
+      const isInstru = INSTRU_LINE_RE.test(trimmed);
 
-      if (isStanzaStart && out.length > 0) {
+      if (trimmed === '') {
+        if (out.length > 0 && out[out.length - 1].trim() !== '') {
+          out.push('');
+        }
+        continue;
+      }
+
+      if (out.length > 0) {
         const prev = out[out.length - 1].trim();
-        if (prev !== '' && !CHORDPRO_COMMENT_RE.test(prev)) {
+        const needBlankBefore =
+          ((isStar || isRepeat || isSection) && prev !== '' && !CHORDPRO_COMMENT_RE.test(prev)) ||
+          (INSTRU_LINE_RE.test(prev) && !isInstru) ||
+          (REPEAT_REF_RE.test(prev));
+        if (needBlankBefore) {
           out.push('');
         }
       }
-      // Prevent duplicate blank lines
-      if (trimmed === '' && out.length > 0 && out[out.length - 1].trim() === '') {
-        continue;
-      }
+
       out.push(line);
     }
 
@@ -1395,6 +1409,9 @@
 
     // Sequentially match each ChordPro lyric line to its corresponding pixel (chordBand, lyricBand) pair
     let pairCursor = 0;
+    let prevMatchedPair = null;
+    let prevMatchedLineIdx = -1;
+    const stanzaBreakBeforeLine = new Set();
     for (let li = 0; li < chordLyricIndices.length && pairCursor < pixelPairs.length; li++) {
       const entry = chordLyricIndices[li];
       const k = entry.chords.length;
@@ -1432,6 +1449,26 @@
 
       const pair = pixelPairs[chosenPairIdx];
       pairCursor = chosenPairIdx + 1;
+
+      // Detect Chordtabs visual stanza break directly from vertical pixel gap between consecutive pairs
+      if (prevMatchedPair && prevMatchedLineIdx >= 0) {
+        const verticalStanzaGap = pair.chordBand.y0 - prevMatchedPair.lyricBand.y1;
+        const stanzaThreshold = Math.max(15, Math.round(pair.lyricBand.h * 1.25));
+        if (verticalStanzaGap >= stanzaThreshold) {
+          let alreadyHasBlank = false;
+          for (let bCheck = prevMatchedLineIdx + 1; bCheck < entry.lineIdx; bCheck++) {
+            if (!lines[bCheck] || !lines[bCheck].trim()) {
+              alreadyHasBlank = true;
+              break;
+            }
+          }
+          if (!alreadyHasBlank) {
+            stanzaBreakBeforeLine.add(entry.lineIdx);
+          }
+        }
+      }
+      prevMatchedPair = pair;
+      prevMatchedLineIdx = entry.lineIdx;
 
       const textChunks = [];
       const chunkRe = /\S+/g;
@@ -1489,8 +1526,16 @@
       emptyStats.realignedChords += k;
     }
 
+    const finalLines = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (stanzaBreakBeforeLine.has(i) && finalLines.length > 0 && finalLines[finalLines.length - 1].trim() !== '') {
+        finalLines.push('');
+      }
+      finalLines.push(lines[i]);
+    }
+
     return {
-      chordpro_content: formatChordProStanzaSpacing(lines.join('\n')),
+      chordpro_content: formatChordProStanzaSpacing(finalLines.join('\n')),
       stats: emptyStats
     };
   }
