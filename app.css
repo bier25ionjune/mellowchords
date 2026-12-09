@@ -3341,8 +3341,142 @@ body.focus.has-song-tabs #pane {
 .batchParseFill {
   height: 100%;
   width: 0%;
-  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  background: linear-gradient(90deg, #f59e0b, #fde047);
   transition: width 0.25s ease;
+}
+
+/* Floating Bottom Batch Progress Gauge Tab */
+.batchFloatingDock {
+  position: fixed;
+  left: 50%;
+  bottom: max(14px, env(safe-area-inset-bottom, 14px));
+  transform: translateX(-50%);
+  width: min(640px, calc(100vw - 24px));
+  z-index: 9500;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 15px;
+  border-radius: 16px;
+  background: rgba(16, 16, 22, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+  color: #ffffff;
+  font-size: 0.88rem;
+}
+
+.batchFloatingDock[hidden] {
+  display: none !important;
+}
+
+.batchDockHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.batchDockTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  color: #ffffff;
+  min-width: 0;
+}
+
+.batchDockPulse {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #facc15;
+  box-shadow: 0 0 10px #facc15;
+  flex-shrink: 0;
+  animation: batchPulseAnim 1.2s ease-in-out infinite;
+}
+
+.batchDockPulse.is-paused {
+  background: #94a3b8;
+  box-shadow: none;
+  animation: none;
+}
+
+.batchDockPulse.is-done {
+  background: #22c55e;
+  box-shadow: 0 0 10px #22c55e;
+  animation: none;
+}
+
+@keyframes batchPulseAnim {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.batchDockStep {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: #fde68a;
+}
+
+.batchDockGaugeWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.batchDockGaugeTrack {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.batchDockGaugeFill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b, #fde047, #f59e0b);
+  background-size: 200% 100%;
+  animation: batchShimmer 1.8s linear infinite;
+  transition: width 0.25s ease;
+}
+
+.batchDockSubTrack {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.batchDockSubFill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: #38bdf8;
+  transition: width 0.2s ease;
+}
+
+@keyframes batchShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: 0% 0; }
+}
+
+.batchDockMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: #cbd5e1;
 }
 
 

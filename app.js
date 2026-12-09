@@ -4729,7 +4729,7 @@ async function setLightboxViewMode(mode) {
   if (!cp && Parser && typeof Parser.parseChordImage === 'function') {
     const setLbParseMsg = (txt) => {
       if (lbChordMount) {
-        lbChordMount.innerHTML = '<div style="padding:36px;text-align:center;color:#fcd34d;font-weight:700">' + esc(txt) + '</div>';
+        lbChordMount.innerHTML = '<div style="padding:36px;text-align:center;color:#fcd34d;font-weight:700">' + escapeHtml(txt) + '</div>';
       }
     };
     setLbParseMsg('⚡ กำลังเตรียมรูปภาพสำหรับแกะคอร์ด…');
@@ -4764,7 +4764,7 @@ async function setLightboxViewMode(mode) {
       }
     } catch (err) {
       if (lbChordMount) {
-        lbChordMount.innerHTML = '<div style="padding:28px;text-align:center;color:#fca5a5">⚠️ แกะคอร์ดไม่สำเร็จ: ' + esc((err && err.message) || String(err)) + '</div>';
+        lbChordMount.innerHTML = '<div style="padding:28px;text-align:center;color:#fca5a5">⚠️ แกะคอร์ดไม่สำเร็จ: ' + escapeHtml((err && err.message) || String(err)) + '</div>';
       }
       return;
     }
@@ -4874,35 +4874,130 @@ let _batchState = {
   running: false,
   paused: false,
   stopRequested: false,
+  dockDismissed: false,
   total: 0,
   done: 0,
   ok: 0,
   fail: 0,
   currentTitle: '',
+  currentArtist: '',
   currentStep: '',
   currentPct: 0,
   lastError: ''
 };
 
+function renderBatchFloatingDock() {
+  const dock = $('#batchFloatingDock');
+  if (!dock) return;
+
+  if ((!_batchState.running && _batchState.total === 0) || _batchState.dockDismissed) {
+    dock.hidden = true;
+    return;
+  }
+
+  dock.hidden = false;
+
+  const subFrac = _batchState.running ? Math.max(0, Math.min(1, (_batchState.currentPct || 0) / 100)) : 0;
+  const rawPct = _batchState.total > 0 ? Math.round(((_batchState.done + subFrac) / _batchState.total) * 100) : 0;
+  const overallPct = _batchState.running ? Math.max(2, Math.min(99, rawPct)) : Math.min(100, rawPct);
+  const songPct = _batchState.running ? Math.max(0, Math.min(100, Math.round(_batchState.currentPct || 0))) : 100;
+  const remaining = Math.max(0, _batchState.total - _batchState.done);
+
+  const pulseCls = 'batchDockPulse' + (_batchState.running ? (_batchState.paused ? ' is-paused' : '') : ' is-done');
+  const songIdx = Math.min(_batchState.done + 1, _batchState.total);
+  const artistSuffix = _batchState.currentArtist ? (' — ' + escapeHtml(_batchState.currentArtist)) : '';
+
+  const titleHtml = _batchState.running
+    ? (_batchState.paused
+        ? ('⏸ พักการแกะคอร์ด (' + _batchState.done + '/' + _batchState.total + ')')
+        : ('เพลงที่ ' + songIdx + '/' + _batchState.total + ': ' + escapeHtml(_batchState.currentTitle || 'กำลังเตรียม…') + artistSuffix))
+    : (_batchState.stopRequested
+        ? ('⏹ หยุดการแกะคอร์ดแล้ว (' + _batchState.done + '/' + _batchState.total + ')')
+        : ('✅ แกะคอร์ดเสร็จครบ ' + _batchState.ok + '/' + _batchState.total + ' เพลงแล้ว'));
+
+  const stepLabel = _batchState.running
+    ? (_batchState.paused
+        ? '⏸ กด "ทำต่อ" เพื่อรันต่อจากเพลงนี้'
+        : ('⚙️ ขั้นตอน: ' + escapeHtml(_batchState.currentStep || 'กำลังประมวลผล…')))
+    : '💾 บันทึกคอร์ดทั้งหมดลงฐานข้อมูลเรียบร้อยแล้ว';
+
+  const errHtml = _batchState.lastError
+    ? ('<div style="font-size:0.76rem;color:#fca5a5;margin-top:2px;word-break:break-word">⚠️ ล่าสุด: ' + escapeHtml(_batchState.lastError) + '</div>')
+    : '';
+
+  dock.innerHTML =
+    '<div class="batchDockHeader">' +
+      '<div class="batchDockTitle">' +
+        '<span class="' + pulseCls + '"></span>' +
+        '<span>' + titleHtml + '</span>' +
+        '<span style="color:#fde047;font-family:ui-monospace,monospace;font-size:0.82rem;margin-left:4px">(' + overallPct + '%)</span>' +
+      '</div>' +
+      '<div class="row" style="gap:6px;flex-shrink:0">' +
+        (_batchState.running
+          ? '<button type="button" id="dockPauseBtn" class="small secondary">' + (_batchState.paused ? '▶ ทำต่อ' : '⏸ พัก') + '</button>' +
+            '<button type="button" id="dockStopBtn" class="small ghost">⏹ หยุด</button>'
+          : '<button type="button" id="dockCloseBtn" class="small ghost">✕ ปิด</button>') +
+      '</div>' +
+    '</div>' +
+    '<div class="batchDockStep">' +
+      '<span>' + stepLabel + '</span>' +
+      '<span style="font-family:ui-monospace,monospace;font-weight:700">' + (_batchState.running ? (songPct + '%') : '100%') + '</span>' +
+    '</div>' +
+    '<div class="batchDockGaugeWrap">' +
+      '<div class="batchDockGaugeTrack" title="ความคืบหน้าทั้งหมด ' + overallPct + '%"><div class="batchDockGaugeFill" style="width:' + overallPct + '%"></div></div>' +
+      '<div class="batchDockSubTrack" title="ความคืบหน้าเพลงปัจจุบัน ' + songPct + '%"><div class="batchDockSubFill" style="width:' + songPct + '%"></div></div>' +
+    '</div>' +
+    '<div class="batchDockMeta">' +
+      '<span>✅ สำเร็จ ' + _batchState.ok + ' • ❌ พลาด ' + _batchState.fail + ' • ⏳ เหลือ ' + remaining + ' เพลง</span>' +
+      '<span>' + _batchState.done + '/' + _batchState.total + ' เพลง</span>' +
+    '</div>' +
+    errHtml;
+
+  if ($('#dockPauseBtn')) {
+    $('#dockPauseBtn').onclick = () => {
+      _batchState.paused = !_batchState.paused;
+      renderBatchParseBar(false);
+    };
+  }
+  if ($('#dockStopBtn')) {
+    $('#dockStopBtn').onclick = () => {
+      _batchState.stopRequested = true;
+      _batchState.paused = false;
+      renderBatchParseBar(false);
+    };
+  }
+  if ($('#dockCloseBtn')) {
+    $('#dockCloseBtn').onclick = () => {
+      _batchState.dockDismissed = true;
+      dock.hidden = true;
+    };
+  }
+}
+
 function renderBatchParseBar(showControlsOnly) {
   const bar = $('#batchParseBar');
-  if (!bar) return;
+  if (!bar) {
+    renderBatchFloatingDock();
+    return;
+  }
   const book = loadBook();
   const withImg = book.filter(s => Array.isArray(s.images) && s.images.length > 0);
   const missing = withImg.filter(s => !(s.chordpro_content && String(s.chordpro_content).trim().length > 20));
   const doneCount = withImg.length - missing.length;
+  const basePct = withImg.length > 0 ? Math.round((doneCount / withImg.length) * 100) : 0;
 
   bar.hidden = false;
   if (!_batchState.running && showControlsOnly) {
     bar.innerHTML =
       '<div class="batchParseTop">' +
-        '<span>⚡ <b>ทยอยแกะคอร์ดทีละ 1 เพลง</b> (แกะแล้ว ' + doneCount + '/' + withImg.length + ' เพลง, เหลือ ' + missing.length + ' เพลง)</span>' +
+        '<span>⚡ <b>ทยอยแกะคอร์ดทีละ 1 เพลง</b> (แกะแล้ว ' + doneCount + '/' + withImg.length + ' เพลง • ' + basePct + '%, เหลือ ' + missing.length + ' เพลง)</span>' +
         '<div class="row" style="gap:6px;flex-wrap:wrap">' +
           '<button type="button" id="batchStartMissingBtn" class="small primary"' + (missing.length ? '' : ' disabled') + '>▶ แกะเพลงที่เหลือ (' + missing.length + ')</button>' +
           '<button type="button" id="batchStartAllBtn" class="small secondary"' + (withImg.length ? '' : ' disabled') + '>🔄 แกะใหม่ทั้งหมด (' + withImg.length + ')</button>' +
           '<button type="button" id="batchCloseBtn" class="small ghost">✕ ปิด</button>' +
         '</div>' +
-      '</div>';
+      '</div>' +
+      '<div class="batchParseProgress"><div class="batchParseFill" style="width:' + basePct + '%"></div></div>';
     if ($('#batchStartMissingBtn')) $('#batchStartMissingBtn').onclick = () => runSequentialBatchParse(false);
     if ($('#batchStartAllBtn')) $('#batchStartAllBtn').onclick = () => runSequentialBatchParse(true);
     if ($('#batchCloseBtn')) $('#batchCloseBtn').onclick = () => { bar.hidden = true; };
@@ -4914,15 +5009,15 @@ function renderBatchParseBar(showControlsOnly) {
   const pct = _batchState.running ? Math.max(3, Math.min(99, rawPct)) : Math.min(100, rawPct);
 
   const stepDetail = _batchState.currentStep
-    ? (' — ' + esc(_batchState.currentStep) + (_batchState.currentPct ? ' (' + _batchState.currentPct + '%)' : ''))
+    ? (' — ' + escapeHtml(_batchState.currentStep) + (_batchState.currentPct ? ' (' + _batchState.currentPct + '%)' : ''))
     : '';
   const statsDetail = ' • สำเร็จ ' + _batchState.ok + (_batchState.fail ? ' • พลาด ' + _batchState.fail : '');
-  const errDetail = _batchState.lastError ? ('<div style="font-size:0.78rem;color:#fca5a5;margin-top:2px">ล่าสุด: ' + esc(_batchState.lastError) + '</div>') : '';
+  const errDetail = _batchState.lastError ? ('<div style="font-size:0.78rem;color:#fca5a5;margin-top:2px">ล่าสุด: ' + escapeHtml(_batchState.lastError) + '</div>') : '';
 
   const statusText = _batchState.running
     ? (_batchState.paused
         ? ('⏸ หยุดชั่วคราว (' + _batchState.done + '/' + _batchState.total + ')' + statsDetail)
-        : ('⚡ เพลงที่ ' + Math.min(_batchState.done + 1, _batchState.total) + '/' + _batchState.total + ': <b>' + esc(_batchState.currentTitle) + '</b>' + stepDetail + statsDetail))
+        : ('⚡ เพลงที่ ' + Math.min(_batchState.done + 1, _batchState.total) + '/' + _batchState.total + ': <b>' + escapeHtml(_batchState.currentTitle) + '</b>' + stepDetail + statsDetail))
     : ('✅ ทยอยแกะเสร็จแล้ว ' + _batchState.ok + '/' + _batchState.total + ' เพลง (พลาด ' + _batchState.fail + ') — บันทึกลงฐานข้อมูลแล้ว');
 
   bar.innerHTML =
@@ -4954,6 +5049,8 @@ function renderBatchParseBar(showControlsOnly) {
   if ($('#batchCloseBtn')) {
     $('#batchCloseBtn').onclick = () => { bar.hidden = true; };
   }
+
+  renderBatchFloatingDock();
 }
 
 async function resolveSongFirstImageForBatch(song, overrideUrl) {
@@ -5016,12 +5113,14 @@ async function runSequentialBatchParse(reparseAll) {
     running: true,
     paused: false,
     stopRequested: false,
+    dockDismissed: false,
     total: queue.length,
     done: 0,
     ok: 0,
     fail: 0,
-    currentTitle: '',
-    currentStep: 'กำลังเริ่มต้น…',
+    currentTitle: queue[0].title || queue[0].id || '',
+    currentArtist: queue[0].artist || '',
+    currentStep: 'กำลังเริ่มต้นคิวแกะคอร์ด…',
     currentPct: 5,
     lastError: ''
   };
@@ -5035,6 +5134,7 @@ async function runSequentialBatchParse(reparseAll) {
 
     const song = queue[i];
     _batchState.currentTitle = song.title || song.id;
+    _batchState.currentArtist = song.artist || '';
     _batchState.currentStep = 'กำลังโหลดรูปคอร์ด…';
     _batchState.currentPct = 5;
     renderBatchParseBar(false);
