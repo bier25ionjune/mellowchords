@@ -53,6 +53,8 @@
     var displayMode = 'image'; // 'image' (Image-first default) | 'text'
     var stageWide = false;     // iPad stage toggle: hide sidebar for full-screen chord sheet
     var floatingCollapsed = false;
+    var setlistSearchQuery = '';
+    var floatSearchQuery = '';
     var setlistBulkMode = false;
     var setlistSelectedIndices = new Set();
     var setlistReorderMode = false;
@@ -70,6 +72,23 @@
     var bandGroups = [];
     var preselectedGroupId = null;
     var selectedFriendIds = new Set();
+
+    function matchesSongQuery(song, idx, rawQuery) {
+      var q = String(rawQuery || '').trim().toLowerCase();
+      if (!q) return true;
+      var tokens = q.split(/\s+/).filter(Boolean);
+      if (!tokens.length) return true;
+      var num = String(idx + 1);
+      var hay = (
+        num + ' #' + num + ' ' +
+        (song && song.title ? song.title : '') + ' ' +
+        (song && song.artist ? song.artist : '') + ' ' +
+        (song && song.key ? song.key : '') + ' ' +
+        (song && song.original_key ? song.original_key : '') + ' ' +
+        (song && song.targetKey ? song.targetKey : '')
+      ).toLowerCase();
+      return tokens.every(function (t) { return hay.indexOf(t) !== -1; });
+    }
 
     function getRecoveryKey(roomId, song, fallbackIdx) {
       var rid = roomId || (activeRoom && activeRoom.id) || 'room';
@@ -140,6 +159,8 @@
       localKeyShift = normShift(room.current_key_shift || 0);
       setlistBulkMode = false;
       setlistReorderMode = false;
+      setlistSearchQuery = '';
+      floatSearchQuery = '';
       roomSetlistCustomized = false;
       setlistSelectedIndices.clear();
       autoRecoveryAttempts.clear();
@@ -368,6 +389,8 @@
       stageWide = false;
       setlistBulkMode = false;
       setlistReorderMode = false;
+      setlistSearchQuery = '';
+      floatSearchQuery = '';
       roomSetlistCustomized = false;
       setlistSelectedIndices.clear();
       autoRecoveryAttempts.clear();
@@ -1063,20 +1086,23 @@
           '</div>'
         : '';
 
+      var floatMatchCount = floatSearchQuery.trim()
+        ? songs.reduce(function (acc, s, i) { return acc + (matchesSongQuery(s, i, floatSearchQuery) ? 1 : 0); }, 0)
+        : songs.length;
+
       var floatingSetlistHtml = stageWide
         ? '<aside class="lr-floating-setlist' + (floatingCollapsed ? ' is-collapsed' : '') + '" aria-label="คิวเพลงแบบโปร่งแสง">' +
             '<div class="lr-floating-setlist-head">' +
-              '<span>🎼 คิวเพลง (' + (curIdx + 1) + '/' + songs.length + ')</span>' +
+              '<span id="lrFloatHeadTitle">🎼 คิวเพลง (' + (floatSearchQuery.trim() ? ('พบ ' + floatMatchCount + '/' + songs.length) : ((curIdx + 1) + '/' + songs.length)) + ')</span>' +
               '<button type="button" class="small ghost" id="lrFloatToggleBtn" style="padding:2px 6px;min-height:24px;font-size:0.72rem">' + (floatingCollapsed ? '▴ คิวเพลง' : '▾ ซ่อน') + '</button>' +
             '</div>' +
-            '<div class="lr-floating-setlist-list">' +
-              songs.map(function (s, idx) {
-                var activeCls = idx === curIdx ? ' active' : '';
-                return '<button type="button" class="lr-floating-song-btn' + activeCls + '" data-lr-float-idx="' + idx + '">' +
-                  '<span class="lr-song-label">' + (idx + 1) + '. ' + esc(s.title) + '</span>' +
-                  '<small>' + esc(s.key || '-') + '</small>' +
-                '</button>';
-              }).join('') +
+            '<div class="lr-list-search lr-floating-search">' +
+              '<span class="lr-list-search-icon" aria-hidden="true">🔍</span>' +
+              '<input type="search" id="lrFloatSearchInput" class="lr-list-search-input" placeholder="ค้นหาเพลงในคิว..." value="' + esc(floatSearchQuery) + '" autocomplete="off" autocapitalize="none" aria-label="ค้นหาเพลงในคิว">' +
+              '<button type="button" id="lrFloatSearchClear" class="lr-list-search-clear"' + (floatSearchQuery ? '' : ' hidden') + ' aria-label="ล้างคำค้นหา">✕</button>' +
+            '</div>' +
+            '<div class="lr-floating-setlist-list" id="lrFloatSetlistList">' +
+              renderFloatingSetlistItemsHtml(songs, curIdx, floatSearchQuery) +
             '</div>' +
           '</aside>'
         : '';
@@ -1122,7 +1148,9 @@
           // Left: Setlist Queue
           '<aside class="lr-setlist-panel">' +
             '<div class="lr-setlist-head">' +
-              '<span class="fr-sec-title">🎼 เซ็ตเพลง (' + songs.length + ')</span>' +
+              '<span class="fr-sec-title" id="lrSetlistHeadTitle">🎼 เซ็ตเพลง (' + (setlistSearchQuery.trim()
+                ? ('พบ ' + songs.reduce(function (acc, s, i) { return acc + (matchesSongQuery(s, i, setlistSearchQuery) ? 1 : 0); }, 0) + '/' + songs.length)
+                : songs.length) + ')</span>' +
               '<div style="display:flex;gap:4px;flex-wrap:wrap">' +
                 (isHost && activeRoom && activeRoom.setlist_id
                   ? '<button type="button" class="small ghost" id="lrSyncPlaylistBtn" title="ดึงรายการเพลงล่าสุดจากเพลย์ลิสต์ที่ผูกไว้">🔄 ซิงก์เซ็ต</button>'
@@ -1138,6 +1166,13 @@
                   : '') +
               '</div>' +
             '</div>' +
+            (songs.length
+              ? '<div class="lr-list-search">' +
+                  '<span class="lr-list-search-icon" aria-hidden="true">🔍</span>' +
+                  '<input type="search" id="lrSetlistSearchInput" class="lr-list-search-input" placeholder="ค้นหาเพลงในเซ็ต..." value="' + esc(setlistSearchQuery) + '" autocomplete="off" autocapitalize="none" aria-label="ค้นหาเพลงในเซ็ต">' +
+                  '<button type="button" id="lrSetlistSearchClear" class="lr-list-search-clear"' + (setlistSearchQuery ? '' : ' hidden') + ' aria-label="ล้างคำค้นหา">✕</button>' +
+                '</div>'
+              : '') +
             (isHost && setlistBulkMode
               ? '<div style="display:flex;gap:6px;flex-wrap:wrap;padding:6px;border-radius:8px;background:rgba(255,255,255,0.04)">' +
                   '<button type="button" class="small ghost" id="lrBulkSelectAllBtn">' +
@@ -1147,7 +1182,7 @@
                 '</div>'
               : '') +
             '<div class="lr-setlist-list" id="lrSetlistList">' +
-              renderSetlistItemsHtml(songs, curIdx, canControl) +
+              renderSetlistItemsHtml(songs, curIdx, canControl, setlistSearchQuery) +
             '</div>' +
           '</aside>' +
 
@@ -1194,6 +1229,16 @@
       var savedPanelTop = prevPanel ? prevPanel.scrollTop : 0;
       var savedListTop = prevList ? prevList.scrollTop : 0;
       var savedFloatTop = prevFloatList ? prevFloatList.scrollTop : 0;
+      var focusedSearchId = '';
+      var focusedSelStart = null;
+      var focusedSelEnd = null;
+      if (document.activeElement && (document.activeElement.id === 'lrFloatSearchInput' || document.activeElement.id === 'lrSetlistSearchInput')) {
+        focusedSearchId = document.activeElement.id;
+        try {
+          focusedSelStart = document.activeElement.selectionStart;
+          focusedSelEnd = document.activeElement.selectionEnd;
+        } catch (_) {}
+      }
       var songIdxChanged = curIdx !== lastScrolledSongIdx;
       lastScrolledSongIdx = curIdx;
 
@@ -1205,6 +1250,18 @@
       if (nextPanel && savedPanelTop > 0) nextPanel.scrollTop = savedPanelTop;
       if (nextList && savedListTop > 0) nextList.scrollTop = savedListTop;
       if (nextFloatList && savedFloatTop > 0) nextFloatList.scrollTop = savedFloatTop;
+
+      if (focusedSearchId) {
+        var restoreInput = rootEl.querySelector('#' + focusedSearchId);
+        if (restoreInput) {
+          try {
+            restoreInput.focus({ preventScroll: true });
+            if (focusedSelStart !== null && focusedSelEnd !== null) {
+              restoreInput.setSelectionRange(focusedSelStart, focusedSelEnd);
+            }
+          } catch (_) {}
+        }
+      }
 
       if (songIdxChanged) {
         var activeLeftBtn = rootEl.querySelector('#lrSetlistList .active');
@@ -1224,11 +1281,35 @@
       }
     }
 
-    function renderSetlistItemsHtml(songs, curIdx, canControl) {
-      return songs.map(function (s, idx) {
+    function renderFloatingSetlistItemsHtml(songs, curIdx, query) {
+      var q = String(query || '').trim();
+      var rows = [];
+      for (var idx = 0; idx < songs.length; idx++) {
+        var s = songs[idx];
+        if (q && !matchesSongQuery(s, idx, q)) continue;
+        var activeCls = idx === curIdx ? ' active' : '';
+        rows.push(
+          '<button type="button" class="lr-floating-song-btn' + activeCls + '" data-lr-float-idx="' + idx + '">' +
+            '<span class="lr-song-label">' + (idx + 1) + '. ' + esc(s.title) + '</span>' +
+            '<small>' + esc(s.key || '-') + '</small>' +
+          '</button>'
+        );
+      }
+      if (!rows.length && q) {
+        return '<div class="lr-list-search-empty">ไม่พบเพลง “' + esc(q) + '”</div>';
+      }
+      return rows.join('');
+    }
+
+    function renderSetlistItemsHtml(songs, curIdx, canControl, query) {
+      var q = String(query || '').trim();
+      var rows = [];
+      for (var idx = 0; idx < songs.length; idx++) {
+        var s = songs[idx];
+        if (q && !matchesSongQuery(s, idx, q)) continue;
         var activeCls = idx === curIdx ? ' active' : '';
         if (isHost && setlistReorderMode) {
-          return '<div class="lr-reorder-row' + activeCls + '" data-lr-reorder-idx="' + idx + '">' +
+          rows.push('<div class="lr-reorder-row' + activeCls + '" data-lr-reorder-idx="' + idx + '">' +
             '<span class="lr-drag-handle" title="ลากเพื่อจัดลำดับ">⠿</span>' +
             (onQuickMove
               ? '<button type="button" class="lr-order-jump-btn" data-lr-mv-jump="' + idx + '" title="แตะเพื่อย้ายคิวด่วน">#' + (idx + 1) + '</button>'
@@ -1237,21 +1318,27 @@
             '<button type="button" class="small ghost" data-lr-mv-top="' + idx + '" title="ย้ายขึ้นบนสุด"' + (idx === 0 ? ' disabled' : '') + ' style="padding:3px 6px;min-height:30px">⏫</button>' +
             '<button type="button" class="small ghost" data-lr-mv-up="' + idx + '" title="เลื่อนขึ้น"' + (idx === 0 ? ' disabled' : '') + ' style="padding:3px 6px;min-height:30px">↑</button>' +
             '<button type="button" class="small ghost" data-lr-mv-down="' + idx + '" title="เลื่อนลง"' + (idx === songs.length - 1 ? ' disabled' : '') + ' style="padding:3px 6px;min-height:30px">↓</button>' +
-          '</div>';
+          '</div>');
+          continue;
         }
         if (isHost && setlistBulkMode) {
           var checked = setlistSelectedIndices.has(idx) ? ' checked' : '';
-          return '<label class="lr-song-btn' + activeCls + '" style="display:flex;align-items:center;gap:8px;cursor:pointer">' +
+          rows.push('<label class="lr-song-btn' + activeCls + '" style="display:flex;align-items:center;gap:8px;cursor:pointer">' +
             '<input type="checkbox" data-lr-bulk-idx="' + idx + '"' + checked + ' style="width:18px;height:18px;flex-shrink:0;accent-color:#10b981">' +
             '<span class="lr-song-label" style="flex:1">' + (idx + 1) + '. ' + esc(s.title) + '</span>' +
             '<small class="badge dim">' + esc(s.key || '-') + '</small>' +
-          '</label>';
+          '</label>');
+          continue;
         }
-        return '<button type="button" class="lr-song-btn' + activeCls + '" data-lr-song-idx="' + idx + '"' + (!canControl ? ' disabled' : '') + '>' +
+        rows.push('<button type="button" class="lr-song-btn' + activeCls + '" data-lr-song-idx="' + idx + '"' + (!canControl ? ' disabled' : '') + '>' +
           '<span class="lr-song-label">' + (idx + 1) + '. ' + esc(s.title) + '</span>' +
           '<small class="badge dim">' + esc(s.key || '-') + '</small>' +
-        '</button>';
-      }).join('');
+        '</button>');
+      }
+      if (!rows.length && q) {
+        return '<div class="lr-list-search-empty">ไม่พบเพลง “' + esc(q) + '”</div>';
+      }
+      return rows.join('');
     }
 
     function bindActiveRoomEvents(curIdx, curShift) {
@@ -1455,7 +1542,7 @@
           var panelEl = rootEl.querySelector('.lr-setlist-panel');
           var savedPanelTop = panelEl ? panelEl.scrollTop : 0;
           var savedListTop = listEl.scrollTop;
-          listEl.innerHTML = renderSetlistItemsHtml(songs, nextCurIdx, true);
+          listEl.innerHTML = renderSetlistItemsHtml(songs, nextCurIdx, true, setlistSearchQuery);
           if (panelEl && savedPanelTop > 0) panelEl.scrollTop = savedPanelTop;
           if (savedListTop > 0) listEl.scrollTop = savedListTop;
           var counterEl = rootEl.querySelector('#lrSongCounter');
@@ -1599,11 +1686,125 @@
         };
       }
 
-      rootEl.querySelectorAll('[data-lr-float-idx]').forEach(function (btn) {
-        btn.onclick = function () {
-          hostSelectSong(Number(btn.dataset.lrFloatIdx), { allowMemberLocal: true });
+      function bindFloatSongButtons() {
+        rootEl.querySelectorAll('[data-lr-float-idx]').forEach(function (btn) {
+          btn.onclick = function () {
+            hostSelectSong(Number(btn.dataset.lrFloatIdx), { allowMemberLocal: true });
+          };
+        });
+      }
+      bindFloatSongButtons();
+
+      function bindSetlistItemHandlers() {
+        rootEl.querySelectorAll('[data-lr-song-idx]').forEach(function (btn) {
+          btn.onclick = function () {
+            hostSelectSong(Number(btn.dataset.lrSongIdx), { source: 'ui' });
+          };
+        });
+        rootEl.querySelectorAll('[data-lr-bulk-idx]').forEach(function (cb) {
+          cb.onchange = function () {
+            var i = Number(cb.dataset.lrBulkIdx);
+            if (cb.checked) setlistSelectedIndices.add(i);
+            else setlistSelectedIndices.delete(i);
+            render();
+          };
+        });
+        bindSetlistReorderControls();
+      }
+
+      var floatSearchInput = rootEl.querySelector('#lrFloatSearchInput');
+      var floatSearchClear = rootEl.querySelector('#lrFloatSearchClear');
+      if (floatSearchInput) {
+        var applyFloatFilter = function () {
+          floatSearchQuery = floatSearchInput.value || '';
+          if (floatSearchClear) floatSearchClear.hidden = !floatSearchQuery;
+          var songsNow = getSnapshotSongs();
+          var liveIdx = getDisplayedIndex();
+          var floatListEl = rootEl.querySelector('#lrFloatSetlistList');
+          if (floatListEl) {
+            floatListEl.innerHTML = renderFloatingSetlistItemsHtml(songsNow, liveIdx, floatSearchQuery);
+            floatListEl.scrollTop = 0;
+            bindFloatSongButtons();
+          }
+          var headTitleEl = rootEl.querySelector('#lrFloatHeadTitle');
+          if (headTitleEl) {
+            if (floatSearchQuery.trim()) {
+              var cnt = songsNow.reduce(function (acc, s, i) { return acc + (matchesSongQuery(s, i, floatSearchQuery) ? 1 : 0); }, 0);
+              headTitleEl.textContent = '🎼 คิวเพลง (พบ ' + cnt + '/' + songsNow.length + ')';
+            } else {
+              headTitleEl.textContent = '🎼 คิวเพลง (' + (liveIdx + 1) + '/' + songsNow.length + ')';
+            }
+          }
         };
-      });
+        floatSearchInput.oninput = applyFloatFilter;
+        floatSearchInput.onclick = function (e) { e.stopPropagation(); };
+        floatSearchInput.onkeydown = function (e) {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            if (floatSearchInput.value) {
+              floatSearchInput.value = '';
+              applyFloatFilter();
+            } else {
+              floatSearchInput.blur();
+            }
+          }
+        };
+        if (floatSearchClear) {
+          floatSearchClear.onclick = function (e) {
+            e.stopPropagation();
+            floatSearchInput.value = '';
+            applyFloatFilter();
+            floatSearchInput.focus();
+          };
+        }
+      }
+
+      var setlistSearchInput = rootEl.querySelector('#lrSetlistSearchInput');
+      var setlistSearchClear = rootEl.querySelector('#lrSetlistSearchClear');
+      if (setlistSearchInput) {
+        var applySetlistFilter = function () {
+          setlistSearchQuery = setlistSearchInput.value || '';
+          if (setlistSearchClear) setlistSearchClear.hidden = !setlistSearchQuery;
+          var songsNow = getSnapshotSongs();
+          var liveIdx = getDisplayedIndex();
+          var canCtrl = isHost || localOverride;
+          var listEl = rootEl.querySelector('#lrSetlistList');
+          if (listEl) {
+            listEl.innerHTML = renderSetlistItemsHtml(songsNow, liveIdx, canCtrl, setlistSearchQuery);
+            listEl.scrollTop = 0;
+            bindSetlistItemHandlers();
+          }
+          var headEl = rootEl.querySelector('#lrSetlistHeadTitle');
+          if (headEl) {
+            if (setlistSearchQuery.trim()) {
+              var cnt = songsNow.reduce(function (acc, s, i) { return acc + (matchesSongQuery(s, i, setlistSearchQuery) ? 1 : 0); }, 0);
+              headEl.textContent = '🎼 เซ็ตเพลง (พบ ' + cnt + '/' + songsNow.length + ')';
+            } else {
+              headEl.textContent = '🎼 เซ็ตเพลง (' + songsNow.length + ')';
+            }
+          }
+        };
+        setlistSearchInput.oninput = applySetlistFilter;
+        setlistSearchInput.onkeydown = function (e) {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            if (setlistSearchInput.value) {
+              setlistSearchInput.value = '';
+              applySetlistFilter();
+            } else {
+              setlistSearchInput.blur();
+            }
+          }
+        };
+        if (setlistSearchClear) {
+          setlistSearchClear.onclick = function (e) {
+            e.stopPropagation();
+            setlistSearchInput.value = '';
+            applySetlistFilter();
+            setlistSearchInput.focus();
+          };
+        }
+      }
 
       async function setRoomDisplayMode(nextMode) {
         if (!isHost && !localOverride) {

@@ -26,13 +26,13 @@
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700;800&display=swap" rel="stylesheet">
 
 <!-- App Stylesheet & Modular Feature Styles -->
-<link rel="stylesheet" href="app.css?v=2.9.1">
+<link rel="stylesheet" href="app.css?v=2.9.3">
 <link rel="stylesheet" href="components/setlist-picker/setlist-picker.css?v=2.8.2">
 <link rel="stylesheet" href="components/chord-parser/chord-text-viewer.css?v=2.9.0">
 <link rel="stylesheet" href="components/chord-parser/chord-dual-view.css?v=2.8.2">
 <link rel="stylesheet" href="features/midi/midi-settings.css?v=2.8.2">
 <link rel="stylesheet" href="features/friends/friends.css?v=2.8.2">
-<link rel="stylesheet" href="features/live-room/live-room.css?v=2.8.2">
+<link rel="stylesheet" href="features/live-room/live-room.css?v=2.9.3">
 <link rel="stylesheet" href="features/search-suggest/song-suggest.css?v=2.8.4">
 </head>
 <body data-view="home">
@@ -403,6 +403,14 @@
     <div class="card">
       <div class="row" id="plBar" style="margin-bottom:12px"></div>
       <div id="plLink"></div>
+      <div id="plSearchBar" class="plSearchBar" hidden>
+        <div class="searchWrap grow">
+          <span class="sIcon">🔍</span>
+          <input id="plSearchInput" type="search" placeholder="ค้นหาเพลงในเซ็ตนี้ (ชื่อเพลง, ศิลปิน, คีย์, ลำดับ #)…" autocomplete="off" autocapitalize="none" aria-label="ค้นหาเพลงในเซ็ตนี้">
+          <button type="button" id="plSearchClearBtn" class="clearBtn" hidden aria-label="ล้างคำค้นหา">✕</button>
+        </div>
+        <span id="plSearchCount" class="badge dim" hidden></span>
+      </div>
       <div class="list" id="plSongs"></div>
     </div>
   </div>
@@ -539,10 +547,10 @@
 <script src="features/friends/friends.service.js?v=2.8.2"></script>
 <script src="features/friends/friends.ui.js?v=2.8.2"></script>
 <script src="features/live-room/live-room.service.js?v=2.8.2"></script>
-<script src="features/live-room/live-room.ui.js?v=2.8.2"></script>
+<script src="features/live-room/live-room.ui.js?v=2.9.3"></script>
 <script src="features/search-suggest/song-suggest.catalog.js?v=2.8.4"></script>
 <script src="features/search-suggest/song-suggest.service.js?v=2.8.4"></script>
 <script src="features/search-suggest/song-suggest.ui.js?v=2.8.4"></script>
-<script src="app.js?v=2.9.2"></script>
+<script src="app.js?v=2.9.3"></script>
 </body>
 </html>

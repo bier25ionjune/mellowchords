@@ -2034,6 +2034,18 @@ summary {
 /* ==============================================================================
  * 17) Setlist & Live Script Cards (With MC Break & Band Cues)
  * ============================================================================== */
+.plSearchBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.plSearchBar[hidden] {
+  display: none;
+}
+
 .plItemCard {
   display: flex;
   flex-direction: column;

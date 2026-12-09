@@ -4417,6 +4417,7 @@ $('#deleteBtn').onclick = () => removeSong(current.song.id, current.song.title);
 $('#editBtn').onclick = () => openEditor(current.song);
 
 let _lbSetlistEl = null;
+let _lbSetlistSearchQuery = '';
 let _lbCurrentOpts = null;
 let _lbImgTok = 0;
 let _lbOwnedBlobUrl = '';
@@ -4549,12 +4550,42 @@ function setLightboxImgSrc(url) {
   });
 }
 
+function matchesSetlistSongQuery(song, idx, rawQuery) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return true;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const num = String(idx + 1);
+  const hay = [
+    num,
+    '#' + num,
+    song && song.title ? song.title : '',
+    song && song.artist ? song.artist : '',
+    song && song.key ? song.key : '',
+    song && song.original_key ? song.original_key : '',
+    song && song.targetKey ? song.targetKey : '',
+    song && song.singer ? song.singer : '',
+    song && song.cue ? song.cue : ''
+  ].join(' ').toLowerCase();
+  return tokens.every(t => hay.includes(t));
+}
+
 function renderLightboxFloatingSetlist(opts) {
   const lb = $('#lightbox');
   if (!lb) return;
   const wasCollapsed = _lbSetlistEl ? _lbSetlistEl.classList.contains('is-collapsed') : false;
   const prevListEl = _lbSetlistEl ? _lbSetlistEl.querySelector('.lr-floating-setlist-list') : null;
   const savedScrollTop = prevListEl ? prevListEl.scrollTop : 0;
+  let wasSearchFocused = false;
+  let selStart = null;
+  let selEnd = null;
+  if (document.activeElement && document.activeElement.id === 'lbFloatSearchInput') {
+    wasSearchFocused = true;
+    try {
+      selStart = document.activeElement.selectionStart;
+      selEnd = document.activeElement.selectionEnd;
+    } catch {}
+  }
   if (_lbSetlistEl && _lbSetlistEl.parentNode) _lbSetlistEl.remove();
   _lbSetlistEl = null;
   _lbCurrentOpts = opts || null;
@@ -4568,7 +4599,10 @@ function renderLightboxFloatingSetlist(opts) {
   const curIdx = Math.max(0, Math.min(opts.songs.length - 1, Number(opts.currentIndex) || 0));
   const head = document.createElement('div');
   head.className = 'lr-floating-setlist-head';
-  head.innerHTML = `<span>🎼 คิวเพลง (${curIdx + 1}/${opts.songs.length})</span>`;
+  const headTitle = document.createElement('span');
+  headTitle.id = 'lbFloatHeadTitle';
+  head.appendChild(headTitle);
+
   const toggleBtn = document.createElement('button');
   toggleBtn.type = 'button';
   toggleBtn.className = 'small ghost';
@@ -4582,29 +4616,112 @@ function renderLightboxFloatingSetlist(opts) {
   head.appendChild(toggleBtn);
   wrap.appendChild(head);
 
+  const searchWrap = document.createElement('div');
+  searchWrap.className = 'lr-list-search lr-floating-search';
+  searchWrap.onclick = e => e.stopPropagation();
+  const sIcon = document.createElement('span');
+  sIcon.className = 'lr-list-search-icon';
+  sIcon.setAttribute('aria-hidden', 'true');
+  sIcon.textContent = '🔍';
+  const searchInput = document.createElement('input');
+  searchInput.type = 'search';
+  searchInput.id = 'lbFloatSearchInput';
+  searchInput.className = 'lr-list-search-input';
+  searchInput.placeholder = 'ค้นหาเพลงในคิว...';
+  searchInput.autocomplete = 'off';
+  searchInput.autocapitalize = 'none';
+  searchInput.setAttribute('aria-label', 'ค้นหาเพลงในคิว');
+  searchInput.value = _lbSetlistSearchQuery;
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.id = 'lbFloatSearchClear';
+  clearBtn.className = 'lr-list-search-clear';
+  clearBtn.setAttribute('aria-label', 'ล้างคำค้นหา');
+  clearBtn.textContent = '✕';
+  clearBtn.hidden = !_lbSetlistSearchQuery;
+  searchWrap.append(sIcon, searchInput, clearBtn);
+  wrap.appendChild(searchWrap);
+
   const list = document.createElement('div');
   list.className = 'lr-floating-setlist-list';
+
   let activeBtnRef = null;
-  opts.songs.forEach((s, idx) => {
-    const btnEl = document.createElement('button');
-    btnEl.type = 'button';
-    btnEl.className = 'lr-floating-song-btn' + (idx === curIdx ? ' active' : '');
-    if (idx === curIdx) activeBtnRef = btnEl;
-    btnEl.innerHTML = `<span class="lr-song-label">${idx + 1}. ${escapeHtml(s.title || 'ไม่ระบุชื่อ')}</span><small>${escapeHtml(s.key || '-')}</small>`;
-    btnEl.onclick = async e => {
+  const populateList = (qStr, resetScroll) => {
+    list.replaceChildren();
+    activeBtnRef = null;
+    const trimmed = String(qStr || '').trim();
+    let matchCount = 0;
+    opts.songs.forEach((s, idx) => {
+      if (trimmed && !matchesSetlistSongQuery(s, idx, trimmed)) return;
+      matchCount++;
+      const btnEl = document.createElement('button');
+      btnEl.type = 'button';
+      btnEl.className = 'lr-floating-song-btn' + (idx === curIdx ? ' active' : '');
+      if (idx === curIdx) activeBtnRef = btnEl;
+      btnEl.innerHTML = `<span class="lr-song-label">${idx + 1}. ${escapeHtml(s.title || 'ไม่ระบุชื่อ')}</span><small>${escapeHtml(s.key || '-')}</small>`;
+      btnEl.onclick = async e => {
+        e.stopPropagation();
+        if (typeof opts.onSelectSong === 'function') {
+          await opts.onSelectSong(idx);
+        } else {
+          opts.currentIndex = idx;
+          renderLightboxFloatingSetlist(opts);
+        }
+      };
+      list.appendChild(btnEl);
+    });
+    if (!matchCount && trimmed) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'lr-list-search-empty';
+      emptyEl.textContent = `ไม่พบเพลง “${trimmed}”`;
+      list.appendChild(emptyEl);
+    }
+    headTitle.textContent = trimmed
+      ? `🎼 คิวเพลง (พบ ${matchCount}/${opts.songs.length})`
+      : `🎼 คิวเพลง (${curIdx + 1}/${opts.songs.length})`;
+    if (resetScroll) list.scrollTop = 0;
+  };
+
+  searchInput.oninput = () => {
+    _lbSetlistSearchQuery = searchInput.value || '';
+    clearBtn.hidden = !_lbSetlistSearchQuery;
+    populateList(_lbSetlistSearchQuery, true);
+  };
+  searchInput.onclick = e => e.stopPropagation();
+  searchInput.onkeydown = e => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
       e.stopPropagation();
-      if (typeof opts.onSelectSong === 'function') {
-        await opts.onSelectSong(idx);
+      if (searchInput.value) {
+        searchInput.value = '';
+        _lbSetlistSearchQuery = '';
+        clearBtn.hidden = true;
+        populateList('', true);
       } else {
-        opts.currentIndex = idx;
-        renderLightboxFloatingSetlist(opts);
+        searchInput.blur();
       }
-    };
-    list.appendChild(btnEl);
-  });
+    }
+  };
+  clearBtn.onclick = e => {
+    e.stopPropagation();
+    searchInput.value = '';
+    _lbSetlistSearchQuery = '';
+    clearBtn.hidden = true;
+    populateList('', true);
+    searchInput.focus();
+  };
+
+  populateList(_lbSetlistSearchQuery, false);
   wrap.appendChild(list);
   lb.appendChild(wrap);
   _lbSetlistEl = wrap;
+
+  if (wasSearchFocused) {
+    try {
+      searchInput.focus({ preventScroll: true });
+      if (selStart !== null && selEnd !== null) searchInput.setSelectionRange(selStart, selEnd);
+    } catch {}
+  }
 
   if (savedScrollTop > 0) list.scrollTop = savedScrollTop;
   if (activeBtnRef && typeof activeBtnRef.scrollIntoView === 'function') {
@@ -4836,6 +4953,7 @@ function closeLightbox() {
   if (_lbSetlistEl && _lbSetlistEl.parentNode) _lbSetlistEl.remove();
   _lbSetlistEl = null;
   _lbCurrentOpts = null;
+  _lbSetlistSearchQuery = '';
   renderLightboxControls();
   syncFullscreenChordControls();
 }
@@ -7952,11 +8070,13 @@ function renderPlaylists() {
 }
 
 let plBulkMode = false;
+let plSearchQuery = '';
 const plSelectedIndices = new Set();
 
 function openPlaylist(id) {
   curPl = { id };
   plBulkMode = false;
+  plSearchQuery = '';
   plSelectedIndices.clear();
   show('playlist');
   renderPlView();
@@ -8330,7 +8450,13 @@ function renderPlView() {
     }
   }
 
+  const searchBar = $('#plSearchBar');
+  const searchInput = $('#plSearchInput');
+  const searchClearBtn = $('#plSearchClearBtn');
+  const searchCountEl = $('#plSearchCount');
+
   if (!songs.length) {
+    if (searchBar) searchBar.hidden = true;
     box.appendChild(mk('div', 'empty', 'ยังไม่มีเพลงในสคริปต์นี้ — เปิดเพลงแล้วกดปุ่ม “➕ เซ็ตเพลง” หรือเพิ่มช่วงพูดคุย'));
     return;
   }
@@ -8344,25 +8470,144 @@ function renderPlView() {
     movePlaylistItem(p.id, realFrom, realTo);
   };
 
-  let songIndex = 0;
-  const frag = document.createDocumentFragment();
-  songs.forEach((s, idx) => {
-    const targetPlIdx = typeof s._realPlIdx === 'number' ? s._realPlIdx : idx;
+  const renderPlSongList = () => {
+    box.replaceChildren();
+    const q = String(plSearchQuery || '').trim();
+    let songIndex = 0;
+    let matchedCount = 0;
+    const frag = document.createDocumentFragment();
+    songs.forEach((s, idx) => {
+      const targetPlIdx = typeof s._realPlIdx === 'number' ? s._realPlIdx : idx;
 
-    if (s.type === 'break') {
-      const breakCard = mk('div', 'plBreakCard');
-      const left = mk('div', 'row');
-      left.style.gap = '10px';
-      left.style.alignItems = 'center';
-      const bTitleWrap = mk('div');
-      bTitleWrap.appendChild(mk('b', null, s.title));
-      if (s.cue) {
-        bTitleWrap.appendChild(mk('div', 'small muted', `📢 ${s.cue}`));
+      if (s.type === 'break') {
+        if (q && !matchesSetlistSongQuery(s, idx, q)) return;
+        matchedCount++;
+        const breakCard = mk('div', 'plBreakCard');
+        const left = mk('div', 'row');
+        left.style.gap = '10px';
+        left.style.alignItems = 'center';
+        const bTitleWrap = mk('div');
+        bTitleWrap.appendChild(mk('b', null, s.title));
+        if (s.cue) {
+          bTitleWrap.appendChild(mk('div', 'small muted', `📢 ${s.cue}`));
+        }
+        left.append(mk('span', 'plBreakIcon', '🎙️'), bTitleWrap);
+
+        if (p) {
+          breakCard.dataset.plIdx = String(targetPlIdx);
+          const handle = mk('span', 'dragHandle', '⠿');
+          handle.title = 'ลากเพื่อจัดลำดับ';
+          const jumpBtn = btn(`#${idx + 1}`, e => {
+            e.stopPropagation();
+            openQuickMoveModal(s.title, idx, songs.length, (vf, vt) => moveByVisibleIndex(vf, vt));
+          }, 'orderJumpBtn');
+          jumpBtn.title = 'แตะเพื่อย้ายคิว';
+          left.prepend(handle, jumpBtn);
+        }
+
+        const actions = mk('div', 'itemActions');
+        actions.append(
+          btn('↑', () => moveByVisibleIndex(idx, idx - 1)),
+          btn('↓', () => moveByVisibleIndex(idx, idx + 1)),
+          btn('✕', () => {
+            if (!p) return;
+            mutPl(p.id, x => { x.songIds.splice(targetPlIdx, 1); });
+            renderPlView();
+          })
+        );
+
+        breakCard.append(left, actions);
+        frag.appendChild(breakCard);
+        return;
       }
-      left.append(mk('span', 'plBreakIcon', '🎙️'), bTitleWrap);
+
+      songIndex++;
+      if (q && !matchesSetlistSongQuery(s, songIndex - 1, q) && !matchesSetlistSongQuery(s, idx, q)) {
+        return;
+      }
+      matchedCount++;
+      const row = mk('div', 'plItemCard');
+      const topRow = mk('div', 'plItemTop');
+
+      const mainBtn = mk('button', 'plItemMainBtn');
+      mainBtn.type = 'button';
+      const titleWrap = mk('div', 'row');
+      titleWrap.style.gap = '8px';
+      titleWrap.style.alignItems = 'center';
+
+      const t = mk('b', null, `${songIndex}. ${s.title}`);
+      const origK = (s.text ? detectKey(s.text) : '') || s.key || '';
+      titleWrap.append(t);
+
+      if (origK) titleWrap.appendChild(mk('span', 'badge', `Key ${origK}`));
+      if (s.targetKey && s.targetKey !== origK) {
+        titleWrap.appendChild(mk('span', 'badge green', `เล่นจริง: ${s.targetKey}`));
+      }
+      if (s.images && s.images.length) {
+        titleWrap.appendChild(mk('span', 'badge', '🖼️ คอร์ดภาพ'));
+      }
+
+      mainBtn.append(titleWrap, mk('div', 'small muted', s.artist || 'ไม่ระบุศิลปิน'));
+
+      const openThisSong = async (tabOpts = {}) => {
+        const playableOnly = songs.filter(x => x.type !== 'break');
+        const playIdx = playableOnly.findIndex(x => x._realPlIdx === targetPlIdx);
+        let songToOpen = s;
+        if (curPl && curPl.shared && typeof ensureSharedSongPlayable === 'function') {
+          songToOpen = await ensureSharedSongPlayable(s);
+          if (playIdx >= 0) playableOnly[playIdx] = songToOpen;
+        }
+        const nextCtx = {
+          plId: p ? p.id : 'shared',
+          name: p ? p.name : curPl.data.name,
+          songs: playableOnly,
+          index: playIdx >= 0 ? playIdx : 0
+        };
+        if (!tabOpts.background) {
+          activeSetlistContext = nextCtx;
+        }
+
+        const resolvedOrigK = detectKey(songToOpen.text) || songToOpen.key || origK;
+        let startShift = typeof songToOpen.shift === 'number' && !isNaN(songToOpen.shift) ? songToOpen.shift : 0;
+        if (songToOpen.targetKey && resolvedOrigK) {
+          startShift = calcKeyShift(resolvedOrigK, songToOpen.targetKey);
+        }
+        openSong(songToOpen, startShift, { ...tabOpts, setlistContext: nextCtx });
+      };
+
+      mainBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (Date.now() - (window.__mellowLastDragEndAt || 0) < 300) return;
+        openThisSong();
+      };
+
+      row.onclick = (e) => {
+        if (
+          e.target.closest('.itemActions') ||
+          e.target.closest('button') ||
+          e.target.closest('.dragHandle') ||
+          e.target.closest('input') ||
+          Date.now() - (window.__mellowLastDragEndAt || 0) < 300
+        ) return;
+        openThisSong();
+      };
+
+      if (p && plBulkMode) {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = plSelectedIndices.has(targetPlIdx);
+        cb.style.cssText = 'width:20px;height:20px;flex-shrink:0;margin-right:8px;accent-color:#10b981;cursor:pointer';
+        cb.onclick = e => {
+          e.stopPropagation();
+          if (cb.checked) plSelectedIndices.add(targetPlIdx);
+          else plSelectedIndices.delete(targetPlIdx);
+          renderPlView();
+        };
+        topRow.appendChild(cb);
+      }
 
       if (p) {
-        breakCard.dataset.plIdx = String(targetPlIdx);
+        row.dataset.plIdx = String(targetPlIdx);
         const handle = mk('span', 'dragHandle', '⠿');
         handle.title = 'ลากเพื่อจัดลำดับ';
         const jumpBtn = btn(`#${idx + 1}`, e => {
@@ -8370,165 +8615,104 @@ function renderPlView() {
           openQuickMoveModal(s.title, idx, songs.length, (vf, vt) => moveByVisibleIndex(vf, vt));
         }, 'orderJumpBtn');
         jumpBtn.title = 'แตะเพื่อย้ายคิว';
-        left.prepend(handle, jumpBtn);
+        topRow.append(handle, jumpBtn);
       }
+
+      topRow.appendChild(mainBtn);
 
       const actions = mk('div', 'itemActions');
-      actions.append(
-        btn('↑', () => moveByVisibleIndex(idx, idx - 1)),
-        btn('↓', () => moveByVisibleIndex(idx, idx + 1)),
-        btn('✕', () => {
-          if (!p) return;
-          mutPl(p.id, x => { x.songIds.splice(targetPlIdx, 1); });
-          renderPlView();
-        })
-      );
-
-      breakCard.append(left, actions);
-      frag.appendChild(breakCard);
-      return;
-    }
-
-    songIndex++;
-    const row = mk('div', 'plItemCard');
-    const topRow = mk('div', 'plItemTop');
-
-    const mainBtn = mk('button', 'plItemMainBtn');
-    mainBtn.type = 'button';
-    const titleWrap = mk('div', 'row');
-    titleWrap.style.gap = '8px';
-    titleWrap.style.alignItems = 'center';
-
-    const t = mk('b', null, `${songIndex}. ${s.title}`);
-    const origK = (s.text ? detectKey(s.text) : '') || s.key || '';
-    titleWrap.append(t);
-
-    if (origK) titleWrap.appendChild(mk('span', 'badge', `Key ${origK}`));
-    if (s.targetKey && s.targetKey !== origK) {
-      titleWrap.appendChild(mk('span', 'badge green', `เล่นจริง: ${s.targetKey}`));
-    }
-    if (s.images && s.images.length) {
-      titleWrap.appendChild(mk('span', 'badge', '🖼️ คอร์ดภาพ'));
-    }
-
-    mainBtn.append(titleWrap, mk('div', 'small muted', s.artist || 'ไม่ระบุศิลปิน'));
-
-    const openThisSong = async (tabOpts = {}) => {
-      const playableOnly = songs.filter(x => x.type !== 'break');
-      const playIdx = playableOnly.findIndex(x => x._realPlIdx === targetPlIdx);
-      let songToOpen = s;
-      if (curPl && curPl.shared && typeof ensureSharedSongPlayable === 'function') {
-        songToOpen = await ensureSharedSongPlayable(s);
-        if (playIdx >= 0) playableOnly[playIdx] = songToOpen;
-      }
-      const nextCtx = {
-        plId: p ? p.id : 'shared',
-        name: p ? p.name : curPl.data.name,
-        songs: playableOnly,
-        index: playIdx >= 0 ? playIdx : 0
-      };
-      if (!tabOpts.background) {
-        activeSetlistContext = nextCtx;
-      }
-
-      const resolvedOrigK = detectKey(songToOpen.text) || songToOpen.key || origK;
-      let startShift = typeof songToOpen.shift === 'number' && !isNaN(songToOpen.shift) ? songToOpen.shift : 0;
-      if (songToOpen.targetKey && resolvedOrigK) {
-        startShift = calcKeyShift(resolvedOrigK, songToOpen.targetKey);
-      }
-      openSong(songToOpen, startShift, { ...tabOpts, setlistContext: nextCtx });
-    };
-
-    mainBtn.onclick = (e) => {
-      e.stopPropagation();
-      if (Date.now() - (window.__mellowLastDragEndAt || 0) < 300) return;
-      openThisSong();
-    };
-
-    row.onclick = (e) => {
-      if (
-        e.target.closest('.itemActions') ||
-        e.target.closest('button') ||
-        e.target.closest('.dragHandle') ||
-        e.target.closest('input') ||
-        Date.now() - (window.__mellowLastDragEndAt || 0) < 300
-      ) return;
-      openThisSong();
-    };
-
-    if (p && plBulkMode) {
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = plSelectedIndices.has(targetPlIdx);
-      cb.style.cssText = 'width:20px;height:20px;flex-shrink:0;margin-right:8px;accent-color:#10b981;cursor:pointer';
-      cb.onclick = e => {
+      const queueTabBtn = btn('📑', (e) => {
         e.stopPropagation();
-        if (cb.checked) plSelectedIndices.add(targetPlIdx);
-        else plSelectedIndices.delete(targetPlIdx);
-        renderPlView();
-      };
-      topRow.appendChild(cb);
+        openThisSong({ newTab: true, background: true });
+      });
+      queueTabBtn.title = 'เปิดแท็บรอไว้ (เพลงเดิมไม่หาย)';
+      queueTabBtn.setAttribute('aria-label', `เปิดเพลง ${s.title} ในแท็บใหม่`);
+      actions.appendChild(queueTabBtn);
+
+      if (p) {
+        const curPlItem = s._plItem || items[targetPlIdx] || {};
+        const editCueBtn = btn('✏️ สคริปต์/คีย์', () => openEditPlaylistItemModal(p.id, curPlItem, s), 'small secondary');
+        actions.append(
+          editCueBtn,
+          btn('↑', () => moveByVisibleIndex(idx, idx - 1)),
+          btn('↓', () => moveByVisibleIndex(idx, idx + 1)),
+          btn('✕', () => {
+            mutPl(p.id, x => { x.songIds.splice(targetPlIdx, 1); });
+            renderPlView();
+          })
+        );
+      }
+      topRow.appendChild(actions);
+      row.appendChild(topRow);
+
+      // Cue Info Sub-bar
+      const cuesRow = mk('div', 'plItemCues');
+      if (s.singer) cuesRow.appendChild(mk('span', 'cuePill', `🎤 ร้อง: ${s.singer}`));
+      if (s.bpm) cuesRow.appendChild(mk('span', 'cuePill', `⏱️ ${s.bpm} BPM`));
+      if (s.cue) cuesRow.appendChild(mk('span', 'cuePill', `📢 ${s.cue}`));
+      if (!s.singer && !s.bpm && !s.cue) {
+        cuesRow.appendChild(mk('span', 'small muted', '💡 แตะ “✏️ สคริปต์/คีย์” เพื่อนัดแนะคีย์, ผู้ร้อง และคิวในวง'));
+      }
+      row.appendChild(cuesRow);
+
+      frag.appendChild(row);
+    });
+
+    if (!matchedCount && q) {
+      box.appendChild(mk('div', 'empty', `ไม่พบเพลงที่ตรงกับ “${q}” ในเซ็ตนี้`));
+    } else {
+      box.appendChild(frag);
+      if (p) {
+        attachPointerReorder(box, '[data-pl-idx]', '.dragHandle', 'plIdx', (fromIdx, toIdx) => {
+          movePlaylistItem(p.id, fromIdx, toIdx);
+        });
+      }
     }
 
-    if (p) {
-      row.dataset.plIdx = String(targetPlIdx);
-      const handle = mk('span', 'dragHandle', '⠿');
-      handle.title = 'ลากเพื่อจัดลำดับ';
-      const jumpBtn = btn(`#${idx + 1}`, e => {
+    if (searchCountEl) {
+      if (q) {
+        searchCountEl.hidden = false;
+        searchCountEl.textContent = `พบ ${matchedCount} / ${songs.length}`;
+      } else {
+        searchCountEl.hidden = true;
+      }
+    }
+  };
+
+  if (searchBar && searchInput) {
+    searchBar.hidden = false;
+    if (searchInput.value !== plSearchQuery) searchInput.value = plSearchQuery;
+    if (searchClearBtn) searchClearBtn.hidden = !plSearchQuery;
+    searchInput.oninput = () => {
+      plSearchQuery = searchInput.value || '';
+      if (searchClearBtn) searchClearBtn.hidden = !plSearchQuery;
+      renderPlSongList();
+    };
+    searchInput.onkeydown = (e) => {
+      if (e.key === 'Escape') {
         e.stopPropagation();
-        openQuickMoveModal(s.title, idx, songs.length, (vf, vt) => moveByVisibleIndex(vf, vt));
-      }, 'orderJumpBtn');
-      jumpBtn.title = 'แตะเพื่อย้ายคิว';
-      topRow.append(handle, jumpBtn);
+        if (searchInput.value) {
+          searchInput.value = '';
+          plSearchQuery = '';
+          if (searchClearBtn) searchClearBtn.hidden = true;
+          renderPlSongList();
+        } else {
+          searchInput.blur();
+        }
+      }
+    };
+    if (searchClearBtn) {
+      searchClearBtn.onclick = () => {
+        searchInput.value = '';
+        plSearchQuery = '';
+        searchClearBtn.hidden = true;
+        renderPlSongList();
+        searchInput.focus();
+      };
     }
-
-    topRow.appendChild(mainBtn);
-
-    const actions = mk('div', 'itemActions');
-    const queueTabBtn = btn('📑', (e) => {
-      e.stopPropagation();
-      openThisSong({ newTab: true, background: true });
-    });
-    queueTabBtn.title = 'เปิดแท็บรอไว้ (เพลงเดิมไม่หาย)';
-    queueTabBtn.setAttribute('aria-label', `เปิดเพลง ${s.title} ในแท็บใหม่`);
-    actions.appendChild(queueTabBtn);
-
-    if (p) {
-      const curPlItem = s._plItem || items[targetPlIdx] || {};
-      const editCueBtn = btn('✏️ สคริปต์/คีย์', () => openEditPlaylistItemModal(p.id, curPlItem, s), 'small secondary');
-      actions.append(
-        editCueBtn,
-        btn('↑', () => moveByVisibleIndex(idx, idx - 1)),
-        btn('↓', () => moveByVisibleIndex(idx, idx + 1)),
-        btn('✕', () => {
-          mutPl(p.id, x => { x.songIds.splice(targetPlIdx, 1); });
-          renderPlView();
-        })
-      );
-    }
-    topRow.appendChild(actions);
-    row.appendChild(topRow);
-
-    // Cue Info Sub-bar
-    const cuesRow = mk('div', 'plItemCues');
-    if (s.singer) cuesRow.appendChild(mk('span', 'cuePill', `🎤 ร้อง: ${s.singer}`));
-    if (s.bpm) cuesRow.appendChild(mk('span', 'cuePill', `⏱️ ${s.bpm} BPM`));
-    if (s.cue) cuesRow.appendChild(mk('span', 'cuePill', `📢 ${s.cue}`));
-    if (!s.singer && !s.bpm && !s.cue) {
-      cuesRow.appendChild(mk('span', 'small muted', '💡 แตะ “✏️ สคริปต์/คีย์” เพื่อนัดแนะคีย์, ผู้ร้อง และคิวในวง'));
-    }
-    row.appendChild(cuesRow);
-
-    frag.appendChild(row);
-  });
-
-  box.appendChild(frag);
-
-  if (p) {
-    attachPointerReorder(box, '[data-pl-idx]', '.dragHandle', 'plIdx', (fromIdx, toIdx) => {
-      movePlaylistItem(p.id, fromIdx, toIdx);
-    });
   }
+
+  renderPlSongList();
 
   if (savedScrollY > 0 && document.body.dataset.view === 'playlist') {
     window.scrollTo({ top: savedScrollY, left: 0, behavior: 'instant' });
@@ -9011,6 +9195,7 @@ async function openShared(token) {
   }
   await hydrateSharedPlaylistSongs(data);
   curPl = { shared: true, data, token };
+  plSearchQuery = '';
   show('playlist');
   renderPlView();
 }
@@ -9101,6 +9286,7 @@ function route() {
     try {
       const data = decodePlaylistSharePayload(selfMatch[1]);
       curPl = { shared: true, data, token: selfMatch[1].slice(0, 8) };
+      plSearchQuery = '';
       show('playlist');
       renderPlView();
       return;
@@ -9402,9 +9588,67 @@ function openQuickSongSwitcherModal(initialQuery = '', opts = {}) {
         return;
       }
 
+      // 0. If inside an active setlist, search & prioritize songs in this setlist first
+      const matchedSetlistIds = new Set();
+      if (activeSetlistContext && Array.isArray(activeSetlistContext.songs) && activeSetlistContext.songs.length) {
+        const curIdx = activeSetlistContext.index;
+        const setlistMatches = activeSetlistContext.songs
+          .map((s, idx) => ({ ...s, origIdx: idx }))
+          .filter(s => matchesSetlistSongQuery(s, s.origIdx, q));
+        if (setlistMatches.length) {
+          const setHeader = mk('div', 'qsSecHeader', `🎼 พบในเซ็ตลิสต์นี้ (${setlistMatches.length} เพลง):`);
+          resultsContainer.appendChild(setHeader);
+          for (const s of setlistMatches) {
+            if (s.id) matchedSetlistIds.add(s.id);
+            const card = mk('button', 'qsItem' + (s.origIdx === curIdx ? ' qsNextInQueue' : ''));
+            card.type = 'button';
+            const titleDiv = mk('div', 'qsTitleRow');
+            titleDiv.innerHTML = `
+              <b class="qsTitle">${s.origIdx + 1}. ${escapeHtml(s.title)}</b>
+              ${s.key ? `<span class="badge">Key ${escapeHtml(s.key)}</span>` : ''}
+              ${s.targetKey && s.targetKey !== s.key ? `<span class="badge green">เล่นจริง: ${escapeHtml(s.targetKey)}</span>` : ''}
+              ${s.origIdx === curIdx ? '<span class="badge accent">▶️ กำลังเล่น</span>' : '<span class="badge accent">🎼 ในเซ็ต</span>'}
+              ${s.cue ? `<span class="badge dim">📢 ${escapeHtml(s.cue)}</span>` : ''}
+            `;
+            const playIcon = mk('span', 'qsPlayAction', openInNewTab ? '📑 เปิดแท็บใหม่' : '▶️ เล่นทันที');
+            card.append(titleDiv, playIcon);
+
+            const calcShiftForItem = () => {
+              let startShift = typeof s.shift === 'number' ? s.shift : 0;
+              if (s.targetKey && s.key) startShift = calcKeyShift(s.key, s.targetKey);
+              return startShift;
+            };
+
+            card.onclick = async (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              let songToOpen = s;
+              if (activeSetlistContext.plId === 'shared' && typeof ensureSharedSongPlayable === 'function') {
+                songToOpen = await ensureSharedSongPlayable(s);
+                activeSetlistContext.songs[s.origIdx] = songToOpen;
+              }
+              const startShift = calcShiftForItem();
+              const nextCtx = { ...activeSetlistContext, index: s.origIdx };
+              if (!openInNewTab) activeSetlistContext.index = s.origIdx;
+              close();
+              openSong(songToOpen, startShift, openInNewTab ? { newTab: true, setlistContext: nextCtx } : { setlistContext: nextCtx });
+              toast(openInNewTab ? `📑 เปิดแท็บใหม่: “${s.title}” ✔` : `🎶 เปิดเพลง “${s.title}” เรียบร้อย ✔`);
+            };
+
+            resultsContainer.appendChild(wrapWithTabAction(card, () => {
+              const startShift = calcShiftForItem();
+              const nextCtx = { ...activeSetlistContext, index: s.origIdx };
+              openSong(s, startShift, { newTab: true, background: true, setlistContext: nextCtx });
+              close();
+            }));
+          }
+        }
+      }
+
       // Filter with query (prioritizing title)
       const tokens = q.split(/\s+/).filter(Boolean);
       const matches = allKnown.filter(s => {
+        if (s.id && matchedSetlistIds.has(s.id)) return false;
         const full = (s.title + ' ' + (s.artist || '') + ' ' + (s.text || '')).toLowerCase();
         return tokens.every(tok => full.includes(tok));
       });
@@ -9422,7 +9666,7 @@ function openQuickSongSwitcherModal(initialQuery = '', opts = {}) {
       });
 
       if (matches.length) {
-        const header = mk('div', 'qsSecHeader', `🎵 พบ ${matches.length} เพลง:`);
+        const header = mk('div', 'qsSecHeader', `🎵 พบในคลัง ${matches.length} เพลง:`);
         resultsContainer.appendChild(header);
 
         for (const s of matches) {

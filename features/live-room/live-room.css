@@ -419,8 +419,8 @@
   right: max(12px, env(safe-area-inset-right, 0px));
   bottom: calc(var(--bnav-h, 66px) + 12px + env(safe-area-inset-bottom, 0px));
   z-index: var(--z-floating, 45);
-  width: min(260px, 72vw);
-  max-height: 38vh;
+  width: min(275px, 76vw);
+  max-height: 44vh;
   display: flex;
   flex-direction: column;
   background: rgba(15, 23, 42, 0.28);
@@ -450,8 +450,15 @@
   background: rgba(15, 23, 42, 0.90);
 }
 
-.lr-floating-setlist.is-collapsed .lr-floating-setlist-list {
+.lr-floating-setlist.is-collapsed .lr-floating-setlist-list,
+.lr-floating-setlist.is-collapsed .lr-floating-search {
   display: none;
+}
+
+.lr-floating-setlist.is-collapsed .lr-floating-setlist-head {
+  padding-bottom: 0;
+  border-bottom: none;
+  margin-bottom: 0;
 }
 
 .lr-floating-setlist.is-collapsed {
@@ -470,6 +477,96 @@
   padding-bottom: 6px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   margin-bottom: 6px;
+}
+
+/* Search bar inside Live Room setlist sidebar & floating queue */
+.lr-list-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.lr-floating-search {
+  margin-bottom: 6px;
+}
+
+.lr-list-search-icon {
+  position: absolute;
+  left: 9px;
+  font-size: 0.78rem;
+  opacity: 0.72;
+  pointer-events: none;
+  line-height: 1;
+}
+
+.lr-list-search-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 30px 6px 28px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.96);
+  font-family: inherit;
+  font-size: 0.86rem;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.lr-floating-search .lr-list-search-input {
+  min-height: 31px;
+  padding: 5px 28px 5px 26px;
+  border-radius: 8px;
+  font-size: 0.79rem;
+}
+
+.lr-list-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.lr-list-search-input::placeholder {
+  color: rgba(228, 228, 231, 0.56);
+}
+
+.lr-list-search-input:focus {
+  border-color: rgba(52, 211, 153, 0.8);
+  background: rgba(15, 23, 42, 0.88);
+}
+
+.lr-list-search-clear {
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(228, 228, 231, 0.78);
+  font-size: 0.76rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lr-list-search-clear:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.lr-list-search-clear[hidden] {
+  display: none;
+}
+
+.lr-list-search-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: rgba(228, 228, 231, 0.65);
 }
 
 .lr-floating-setlist-list {
