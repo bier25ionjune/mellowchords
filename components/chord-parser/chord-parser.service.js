@@ -4924,11 +4924,34 @@
     }
   }
 
+  function compactCacheRecord(rec) {
+    if (!rec || typeof rec !== 'object') return null;
+    const cp = String(rec.chordpro_content || rec.chordPro || '').trim();
+    if (!cp) return null;
+    return {
+      chordpro_content: cp,
+      original_key: rec.original_key || rec.originalKey || '',
+      source_domain: rec.source_domain || rec.sourceDomain || 'unknown',
+      is_verified: Boolean(rec.is_verified),
+      parsedAt: rec.parsedAt || Date.now()
+    };
+  }
+
   function writeCacheMap(map) {
     try {
       if (typeof localStorage === 'undefined') return;
-      localStorage.setItem(CACHE_KEY, JSON.stringify(map));
-    } catch (_e) {}
+      const entries = Object.entries(map || {})
+        .map(([k, v]) => [k, compactCacheRecord(v)])
+        .filter(([, v]) => Boolean(v))
+        .sort((a, b) => (b[1].parsedAt || 0) - (a[1].parsedAt || 0))
+        .slice(0, 30);
+      const slim = {};
+      for (const [k, v] of entries) slim[k] = v;
+      localStorage.setItem(CACHE_KEY, JSON.stringify(slim));
+    } catch (_e) {
+      // Never starve main songbook localStorage quota
+      try { localStorage.removeItem(CACHE_KEY); } catch {}
+    }
   }
 
   function normalizeCachedRecord(record, song) {
@@ -5038,9 +5061,12 @@
     if (!normalized) return null;
 
     const cache = readCacheMap();
-    if (song && song.id) cache[song.id] = normalized;
-    const sig = getImageSignature(song);
-    if (sig) cache[sig] = normalized;
+    if (song && song.id) {
+      cache[song.id] = normalized;
+    } else {
+      const sig = getImageSignature(song);
+      if (sig) cache[sig] = normalized;
+    }
     writeCacheMap(cache);
 
     if (song && typeof song === 'object') {

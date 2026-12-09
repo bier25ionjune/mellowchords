@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'mellowchords-v43';
+const CACHE_NAME = 'mellowchords-v44';
 const IMG_CACHE_NAME = 'mellowchords-imgs-v1';
 const MAX_IMG_CACHE = 250;
 const LOCAL_STATIC_ASSETS = [

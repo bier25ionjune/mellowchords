@@ -1836,10 +1836,36 @@ const loadBook = () => {
   const b = LS.get(BOOK, []);
   return Array.isArray(b) ? b : [];
 };
+const compactSongForStorage = s => {
+  if (!s || typeof s !== 'object') return s;
+  if (!s.parsedChordSheet) return s;
+  const pcs = s.parsedChordSheet;
+  const cp = (typeof s.chordpro_content === 'string' && s.chordpro_content.trim())
+    ? s.chordpro_content
+    : String(pcs.chordpro_content || pcs.chordPro || '').trim();
+  const copy = { ...s };
+  if (cp) copy.chordpro_content = cp;
+  if (!copy.original_key && (pcs.original_key || pcs.originalKey)) {
+    copy.original_key = pcs.original_key || pcs.originalKey;
+  }
+  if (!copy.source_domain && (pcs.source_domain || pcs.sourceDomain)) {
+    copy.source_domain = pcs.source_domain || pcs.sourceDomain;
+  }
+  if (pcs.is_verified) copy.is_verified = true;
+  delete copy.parsedChordSheet;
+  return copy;
+};
+
 const saveBook = b => {
-  const ok = LS.set(BOOK, b);
+  const slim = Array.isArray(b) ? b.map(compactSongForStorage) : b;
+  let ok = LS.set(BOOK, slim);
   if (!ok) {
-    toast('บันทึกไม่สำเร็จ (พื้นที่เต็มหรือถูกปิดใช้งาน)', true);
+    // Reclaim space from legacy duplicated parser cache and retry once
+    try { localStorage.removeItem('mellowchords.parsedChords.v1'); } catch {}
+    ok = LS.set(BOOK, slim);
+  }
+  if (!ok) {
+    toast('บันทึกไม่สำเร็จ (พื้นที่ LocalStorage เต็ม)', true);
     return false;
   }
   if (typeof refreshSongSuggestIndex === 'function') refreshSongSuggestIndex();
