@@ -670,3 +670,52 @@
   border-color: var(--accent, #f59e0b);
   color: var(--accent, #f59e0b);
 }
+
+/* Browser-Style Synced Live Room Tab Bar (Host Prepares & Switches -> Whole Band Syncs) */
+.lr-tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  margin: -4px -4px 2px;
+  border-radius: 12px;
+  background: rgba(12, 12, 16, 0.78);
+  border: 1px solid rgba(245, 158, 11, 0.24);
+}
+
+.lr-tab-list {
+  flex: 1;
+  min-width: 0;
+}
+
+.lr-room-tab.is-follow-host:not(.active) {
+  opacity: 0.78;
+}
+
+.lr-tab-mirror-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(250, 204, 21, 0.14);
+  border: 1px solid rgba(250, 204, 21, 0.34);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#lrNewTabStageBtn {
+  border-style: dashed;
+  border-color: rgba(245, 158, 11, 0.58);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--accent-hover, #fcd34d);
+}
+
+#lrNewTabStageBtn:hover {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: var(--accent, #f59e0b);
+}
+

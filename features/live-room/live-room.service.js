@@ -85,14 +85,95 @@
     return x;
   }
 
-  function extractSnapshotDisplayMode(snapshot) {
-    if (Array.isArray(snapshot) && snapshot.length && snapshot[0] && (snapshot[0]._room_display_mode === 'text' || snapshot[0]._room_display_mode === 'image')) {
-      return snapshot[0]._room_display_mode;
-    }
-    return null;
+  function clampPgColumnShift(n) {
+    var x = clampDbShift(n);
+    if (x > 11) return 11;
+    if (x < -11) return -11;
+    return x;
   }
 
-  function sanitizeSongSnapshot(songs, roomDisplayMode) {
+  function normalizeAccidentalMode(mode) {
+    return (mode === 'sharp' || mode === 'flat' || mode === 'auto') ? mode : 'auto';
+  }
+
+  function sanitizeRoomTabs(tabs) {
+    if (!Array.isArray(tabs)) return [];
+    var out = [];
+    var seenTabIds = new Set();
+    for (var i = 0; i < tabs.length && out.length < 16; i++) {
+      var t = tabs[i];
+      if (!t || !t.songId) continue;
+      var tid = String(t.tabId || genId('rtab'));
+      if (seenTabIds.has(tid)) tid = genId('rtab');
+      seenTabIds.add(tid);
+      out.push({
+        tabId: tid,
+        songId: String(t.songId),
+        title: String(t.title || 'ไม่ระบุชื่อเพลง'),
+        artist: String(t.artist || ''),
+        key: String(t.key || ''),
+        shift: clampDbShift(t.shift || 0)
+      });
+    }
+    return out;
+  }
+
+  function extractSnapshotRoomMeta(snapshot) {
+    var first = (Array.isArray(snapshot) && snapshot.length && snapshot[0]) ? snapshot[0] : null;
+    if (!first) return {};
+    var meta = {};
+    if (first._room_display_mode === 'text' || first._room_display_mode === 'image') {
+      meta.display_mode = first._room_display_mode;
+    }
+    if (first._room_accidental_mode === 'auto' || first._room_accidental_mode === 'sharp' || first._room_accidental_mode === 'flat') {
+      meta.accidental_mode = first._room_accidental_mode;
+    }
+    if (Array.isArray(first._room_tabs)) {
+      meta.room_tabs = sanitizeRoomTabs(first._room_tabs);
+    }
+    if (typeof first._room_active_tab_id === 'string' && first._room_active_tab_id) {
+      meta.active_tab_id = first._room_active_tab_id;
+    }
+    if (typeof first._room_key_shift === 'number' && !isNaN(first._room_key_shift)) {
+      meta.key_shift = clampDbShift(first._room_key_shift);
+    }
+    return meta;
+  }
+
+  function applySnapshotMetaToRoom(room) {
+    if (!room) return room;
+    var meta = extractSnapshotRoomMeta(room.setlist_snapshot);
+    if (!room.display_mode && meta.display_mode) room.display_mode = meta.display_mode;
+    if (!room.accidental_mode && meta.accidental_mode) room.accidental_mode = meta.accidental_mode;
+    if (!Array.isArray(room.room_tabs) && Array.isArray(meta.room_tabs)) room.room_tabs = meta.room_tabs;
+    if (!room.active_tab_id && meta.active_tab_id) room.active_tab_id = meta.active_tab_id;
+    if (typeof meta.key_shift === 'number' && Math.abs(meta.key_shift) === 12 && Math.abs(Number(room.current_key_shift) || 0) === 11) {
+      room.current_key_shift = meta.key_shift;
+    }
+    return room;
+  }
+
+  function stampRoomMetaOnSnapshot(snapshot, metaObj) {
+    if (!Array.isArray(snapshot) || !snapshot.length || !snapshot[0] || !metaObj) return;
+    var first = snapshot[0];
+    if (metaObj.display_mode === 'text' || metaObj.display_mode === 'image') {
+      first._room_display_mode = metaObj.display_mode;
+    }
+    if (metaObj.accidental_mode) {
+      first._room_accidental_mode = normalizeAccidentalMode(metaObj.accidental_mode);
+    }
+    if (Array.isArray(metaObj.room_tabs)) {
+      first._room_tabs = sanitizeRoomTabs(metaObj.room_tabs);
+    }
+    if (metaObj.active_tab_id !== undefined) {
+      first._room_active_tab_id = metaObj.active_tab_id || null;
+    }
+    if (typeof metaObj.current_key_shift === 'number' && !isNaN(metaObj.current_key_shift)) {
+      first._room_key_shift = clampDbShift(metaObj.current_key_shift);
+    }
+  }
+
+  function sanitizeSongSnapshot(songs, roomMetaOrMode) {
     if (!Array.isArray(songs)) return [];
     var out = songs
       .filter(function (s) { return s && s.type !== 'break'; })
@@ -120,8 +201,12 @@
           parsedChordSheet: cached || s.parsedChordSheet || null
         };
       });
-    if (out.length && (roomDisplayMode === 'text' || roomDisplayMode === 'image')) {
-      out[0]._room_display_mode = roomDisplayMode;
+    if (out.length && roomMetaOrMode) {
+      if (typeof roomMetaOrMode === 'string') {
+        stampRoomMetaOnSnapshot(out, { display_mode: roomMetaOrMode });
+      } else if (typeof roomMetaOrMode === 'object') {
+        stampRoomMetaOnSnapshot(out, roomMetaOrMode);
+      }
     }
     return out;
   }
@@ -173,6 +258,22 @@
       var roomCode = genRoomCode();
       var firstSong = snapshot[0];
       var initShift = clampDbShift(typeof firstSong.shift === 'number' ? firstSong.shift : 0);
+      var initTabId = genId('rtab');
+      var initTabs = [{
+        tabId: initTabId,
+        songId: firstSong.id,
+        title: firstSong.title,
+        artist: firstSong.artist || '',
+        key: firstSong.original_key || firstSong.key || '',
+        shift: initShift
+      }];
+      stampRoomMetaOnSnapshot(snapshot, {
+        display_mode: displayMode,
+        accidental_mode: 'auto',
+        room_tabs: initTabs,
+        active_tab_id: initTabId,
+        current_key_shift: initShift
+      });
 
       if (useCloud()) {
         var sb = getSupabase();
@@ -188,7 +289,7 @@
               setlist_snapshot: snapshot,
               current_song_index: 0,
               current_song_id: firstSong.id,
-              current_key_shift: initShift,
+              current_key_shift: clampPgColumnShift(initShift),
               is_active: true
             })
             .select()
@@ -197,6 +298,10 @@
           if (res.error) throw res.error;
           var created = res.data;
           created.display_mode = displayMode;
+          created.accidental_mode = 'auto';
+          created.room_tabs = initTabs;
+          created.active_tab_id = initTabId;
+          created.current_key_shift = initShift;
           try { localStorage.setItem('mellowchords.liveroom.mode.' + created.id, displayMode); } catch (_) {}
 
           if (invitedUserIds.length) {
@@ -221,6 +326,9 @@
         host_name: me.username || 'Host',
         band_group_id: bandGroupId,
         display_mode: displayMode,
+        accidental_mode: 'auto',
+        room_tabs: initTabs,
+        active_tab_id: initTabId,
         setlist_id: setlistId,
         setlist_snapshot: snapshot,
         current_song_index: 0,
@@ -266,11 +374,7 @@
           var rRes = await q;
           if (rRes.error) throw rRes.error;
           var cloudRooms = (rRes.data || []).map(function (rm) {
-            if (!rm.display_mode) {
-              var snapMode = extractSnapshotDisplayMode(rm.setlist_snapshot);
-              if (snapMode) rm.display_mode = snapMode;
-            }
-            return rm;
+            return applySnapshotMetaToRoom(rm);
           });
           return { mode: 'cloud', rooms: cloudRooms };
         } catch (err) {
@@ -278,7 +382,9 @@
         }
       }
 
-      var rooms = loadLocalRooms().filter(function (r) { return r.is_active !== false; });
+      var rooms = loadLocalRooms()
+        .filter(function (r) { return r.is_active !== false; })
+        .map(function (r) { return applySnapshotMetaToRoom(r); });
       return { mode: 'local', rooms: rooms };
     }
 
@@ -326,10 +432,7 @@
             }
           }
 
-          if (!room.display_mode) {
-            var snapMode = extractSnapshotDisplayMode(room.setlist_snapshot);
-            if (snapMode) room.display_mode = snapMode;
-          }
+          applySnapshotMetaToRoom(room);
           return { mode: 'cloud', room: room };
         } catch (err) {
           if (!isMissingTableError(err)) throw err;
@@ -342,6 +445,7 @@
         return r.is_active !== false && (String(r.room_code || '').toUpperCase() === upperCode || r.id === key);
       });
       if (!found) throw new Error('ไม่พบห้องที่เปิดอยู่ด้วยโค้ดนี้');
+      applySnapshotMetaToRoom(found);
       return { mode: 'local', room: found };
     }
 
@@ -439,22 +543,14 @@
             .eq('id', roomId)
             .maybeSingle();
           if (!res.error && res.data) {
-            var data = res.data;
-            if (!data.display_mode) {
-              var snapMode = extractSnapshotDisplayMode(data.setlist_snapshot);
-              if (snapMode) data.display_mode = snapMode;
-            }
-            return data;
+            return applySnapshotMetaToRoom(res.data);
           }
         } catch (_) {}
         return null;
       }
       var rooms = loadLocalRooms();
       var localFound = rooms.find(function (r) { return r.id === roomId; }) || null;
-      if (localFound && !localFound.display_mode) {
-        var lMode = extractSnapshotDisplayMode(localFound.setlist_snapshot);
-        if (lMode) localFound.display_mode = lMode;
-      }
+      if (localFound) applySnapshotMetaToRoom(localFound);
       return localFound;
     }
 
@@ -493,6 +589,9 @@
           current_song_id: latest.current_song_id,
           current_key_shift: latest.current_key_shift,
           display_mode: latest.display_mode || undefined,
+          accidental_mode: latest.accidental_mode || undefined,
+          room_tabs: Array.isArray(latest.room_tabs) ? latest.room_tabs : undefined,
+          active_tab_id: latest.active_tab_id || undefined,
           source: reason || 'catchup'
         });
         return true;
@@ -596,6 +695,9 @@
                           current_song_id: st.current_song_id || null,
                           current_key_shift: clampDbShift(st.current_key_shift),
                           display_mode: st.display_mode || 'image',
+                          accidental_mode: normalizeAccidentalMode(st.accidental_mode),
+                          room_tabs: Array.isArray(st.room_tabs) ? sanitizeRoomTabs(st.room_tabs) : undefined,
+                          active_tab_id: st.active_tab_id || undefined,
                           source: 'host_welcome',
                           ts: Date.now()
                         }
@@ -636,6 +738,9 @@
                       current_song_id: st.current_song_id || null,
                       current_key_shift: clampDbShift(st.current_key_shift),
                       display_mode: st.display_mode || 'image',
+                      accidental_mode: normalizeAccidentalMode(st.accidental_mode),
+                      room_tabs: Array.isArray(st.room_tabs) ? sanitizeRoomTabs(st.room_tabs) : undefined,
+                      active_tab_id: st.active_tab_id || undefined,
                       source: 'host_reply',
                       ts: Date.now()
                     }
@@ -660,12 +765,18 @@
               if (Array.isArray(row.setlist_snapshot)) {
                 onSetlistSync(row.setlist_snapshot);
               }
-              var snapMode = extractSnapshotDisplayMode(row.setlist_snapshot);
+              var snapMeta = extractSnapshotRoomMeta(row.setlist_snapshot);
+              var resolvedRowShift = (typeof snapMeta.key_shift === 'number' && Math.abs(snapMeta.key_shift) === 12 && Math.abs(Number(row.current_key_shift) || 0) === 11)
+                ? snapMeta.key_shift
+                : row.current_key_shift;
               onStateSync({
                 current_song_index: row.current_song_index,
                 current_song_id: row.current_song_id,
-                current_key_shift: row.current_key_shift,
-                display_mode: row.display_mode || snapMode || undefined,
+                current_key_shift: resolvedRowShift,
+                display_mode: row.display_mode || snapMeta.display_mode || undefined,
+                accidental_mode: row.accidental_mode || snapMeta.accidental_mode || undefined,
+                room_tabs: Array.isArray(snapMeta.room_tabs) ? snapMeta.room_tabs : undefined,
+                active_tab_id: snapMeta.active_tab_id || undefined,
                 source: 'db'
               });
             }
@@ -818,6 +929,9 @@
                     current_song_id: st.current_song_id || null,
                     current_key_shift: clampDbShift(st.current_key_shift),
                     display_mode: st.display_mode || 'image',
+                    accidental_mode: normalizeAccidentalMode(st.accidental_mode),
+                    room_tabs: Array.isArray(st.room_tabs) ? sanitizeRoomTabs(st.room_tabs) : undefined,
+                    active_tab_id: st.active_tab_id || undefined,
                     source: 'host_welcome',
                     ts: Date.now()
                   }
@@ -836,6 +950,9 @@
                     current_song_id: curSt.current_song_id || null,
                     current_key_shift: clampDbShift(curSt.current_key_shift),
                     display_mode: curSt.display_mode || 'image',
+                    accidental_mode: normalizeAccidentalMode(curSt.accidental_mode),
+                    room_tabs: Array.isArray(curSt.room_tabs) ? sanitizeRoomTabs(curSt.room_tabs) : undefined,
+                    active_tab_id: curSt.active_tab_id || undefined,
                     source: 'host_reply',
                     ts: Date.now()
                   }
@@ -875,17 +992,41 @@
       if (!room || !room.id) return;
       var safeShift = clampDbShift(nextState.current_key_shift);
       var resolvedMode = nextState.display_mode === 'text' ? 'text' : (nextState.display_mode === 'image' ? 'image' : (room.display_mode || 'image'));
+      var resolvedAccidental = nextState.accidental_mode
+        ? normalizeAccidentalMode(nextState.accidental_mode)
+        : normalizeAccidentalMode(room.accidental_mode);
+      var resolvedTabs = Array.isArray(nextState.room_tabs)
+        ? sanitizeRoomTabs(nextState.room_tabs)
+        : (Array.isArray(room.room_tabs) ? sanitizeRoomTabs(room.room_tabs) : undefined);
+      var resolvedActiveTabId = nextState.active_tab_id !== undefined
+        ? (nextState.active_tab_id || null)
+        : (room.active_tab_id || null);
+
       var payload = {
         current_song_index: Number(nextState.current_song_index) || 0,
         current_song_id: nextState.current_song_id || null,
         current_key_shift: safeShift,
         display_mode: resolvedMode,
+        accidental_mode: resolvedAccidental,
+        room_tabs: resolvedTabs,
+        active_tab_id: resolvedActiveTabId,
         source: nextState.source || 'ui',
         ts: Date.now()
       };
       room.display_mode = resolvedMode;
-      if (Array.isArray(room.setlist_snapshot) && room.setlist_snapshot.length && room.setlist_snapshot[0]) {
-        room.setlist_snapshot[0]._room_display_mode = resolvedMode;
+      room.accidental_mode = resolvedAccidental;
+      if (resolvedTabs) room.room_tabs = resolvedTabs;
+      room.active_tab_id = resolvedActiveTabId;
+      room.current_key_shift = safeShift;
+
+      if (Array.isArray(room.setlist_snapshot) && room.setlist_snapshot.length) {
+        stampRoomMetaOnSnapshot(room.setlist_snapshot, {
+          display_mode: resolvedMode,
+          accidental_mode: resolvedAccidental,
+          room_tabs: resolvedTabs,
+          active_tab_id: resolvedActiveTabId,
+          current_key_shift: safeShift
+        });
       }
       try { localStorage.setItem('mellowchords.liveroom.mode.' + room.id, resolvedMode); } catch (_) {}
 
@@ -916,18 +1057,28 @@
           var dbUpdate = {
             current_song_index: payload.current_song_index,
             current_song_id: payload.current_song_id,
-            current_key_shift: safeShift
+            current_key_shift: clampPgColumnShift(safeShift)
           };
-          if (nextState.source === 'display_mode' && Array.isArray(room.setlist_snapshot) && room.setlist_snapshot.length) {
+          var shouldPersistSnapshotMeta = Boolean(
+            nextState.persistSnapshot ||
+            nextState.source === 'display_mode' ||
+            nextState.source === 'accidental_mode' ||
+            nextState.source === 'tab_switch' ||
+            nextState.source === 'tab_update' ||
+            nextState.source === 'key' ||
+            nextState.source === 'host_manual_push' ||
+            Math.abs(safeShift) === 12
+          );
+          if (shouldPersistSnapshotMeta && Array.isArray(room.setlist_snapshot) && room.setlist_snapshot.length) {
             dbUpdate.setlist_snapshot = room.setlist_snapshot;
           }
-        var stateDbRes = await sb
-          .from('live_rooms')
-          .update(dbUpdate)
-          .eq('id', room.id);
-        if (stateDbRes && stateDbRes.error) {
-          console.warn('[LiveRoom] broadcastRoomState DB update failed:', stateDbRes.error);
-        }
+          var stateDbRes = await sb
+            .from('live_rooms')
+            .update(dbUpdate)
+            .eq('id', room.id);
+          if (stateDbRes && stateDbRes.error) {
+            console.warn('[LiveRoom] broadcastRoomState DB update failed:', stateDbRes.error);
+          }
         } catch (stateDbErr) {
           console.warn('[LiveRoom] broadcastRoomState DB exception:', stateDbErr);
         }
@@ -939,8 +1090,22 @@
           target.current_song_id = payload.current_song_id;
           target.current_key_shift = safeShift;
           target.display_mode = resolvedMode;
-          if (Array.isArray(target.setlist_snapshot) && target.setlist_snapshot.length && target.setlist_snapshot[0]) {
-            target.setlist_snapshot[0]._room_display_mode = resolvedMode;
+          target.accidental_mode = resolvedAccidental;
+          if (resolvedTabs) target.room_tabs = resolvedTabs;
+          target.active_tab_id = resolvedActiveTabId;
+          if (Array.isArray(target.setlist_snapshot) && target.setlist_snapshot.length) {
+            // Also keep per-song shift in local snapshot aligned with current song
+            var sIdx = payload.current_song_index;
+            if (target.setlist_snapshot[sIdx] && (!payload.current_song_id || target.setlist_snapshot[sIdx].id === payload.current_song_id)) {
+              target.setlist_snapshot[sIdx].shift = safeShift;
+            }
+            stampRoomMetaOnSnapshot(target.setlist_snapshot, {
+              display_mode: resolvedMode,
+              accidental_mode: resolvedAccidental,
+              room_tabs: resolvedTabs,
+              active_tab_id: resolvedActiveTabId,
+              current_key_shift: safeShift
+            });
           }
           target.updated_at = new Date().toISOString();
           saveLocalRooms(rooms);
@@ -951,7 +1116,13 @@
     /* ---------------- 6B) Broadcast & Persist Updated Room Setlist ---------- */
     async function broadcastRoomSetlist(room, rawSongs) {
       if (!room || !room.id) return [];
-      var snapshot = sanitizeSongSnapshot(rawSongs, room.display_mode || 'image');
+      var snapshot = sanitizeSongSnapshot(rawSongs, {
+        display_mode: room.display_mode || 'image',
+        accidental_mode: room.accidental_mode || 'auto',
+        room_tabs: Array.isArray(room.room_tabs) ? room.room_tabs : undefined,
+        active_tab_id: room.active_tab_id || null,
+        current_key_shift: typeof room.current_key_shift === 'number' ? room.current_key_shift : 0
+      });
       var payload = {
         setlist_snapshot: snapshot,
         ts: Date.now()
@@ -990,6 +1161,10 @@
         var target = rooms.find(function (r) { return r.id === room.id; });
         if (target) {
           target.setlist_snapshot = snapshot;
+          if (Array.isArray(room.room_tabs)) target.room_tabs = sanitizeRoomTabs(room.room_tabs);
+          if (room.active_tab_id !== undefined) target.active_tab_id = room.active_tab_id;
+          if (room.display_mode) target.display_mode = room.display_mode;
+          if (room.accidental_mode) target.accidental_mode = room.accidental_mode;
           target.updated_at = new Date().toISOString();
           saveLocalRooms(rooms);
         }

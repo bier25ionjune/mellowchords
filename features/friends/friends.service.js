@@ -291,7 +291,10 @@
       var state = loadLocalState(me);
       var row = state.friendships.find(function (f) { return f.id === friendshipId; });
       if (!row) throw new Error('ไม่พบคำขอเป็นเพื่อนนี้');
-      if (row.addressee_id !== me.id) throw new Error('เฉพาะผู้รับคำขอเท่านั้นที่สามารถตอบรับได้');
+      var isLocalDemoTarget = row.requester_id === me.id && DEMO_USERS.some(function (u) { return u.id === row.addressee_id; });
+      if (row.addressee_id !== me.id && !isLocalDemoTarget) {
+        throw new Error('เฉพาะผู้รับคำขอเท่านั้นที่สามารถตอบรับได้');
+      }
       row.status = nextStatus;
       row.updated_at = new Date().toISOString();
       saveLocalState(state);

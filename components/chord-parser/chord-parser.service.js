@@ -1601,7 +1601,13 @@
       return '';
     }
     try {
-      const res = await fetchWithTimeout(String(srcUrl), { method: 'GET' }, 3500);
+      const isCrossOriginBrowser = typeof window !== 'undefined' &&
+        window.location &&
+        !/chordtabs\.in\.th$/i.test(String(window.location.hostname || ''));
+      const fetchUrl = isCrossOriginBrowser
+        ? ('https://api.allorigins.win/raw?url=' + encodeURIComponent(String(srcUrl)))
+        : String(srcUrl);
+      const res = await fetchWithTimeout(fetchUrl, { method: 'GET' }, 3500);
       if (!res || !res.ok) return '';
       const html = await res.text();
       return extractLyricsFromChordtabsHtml(html);

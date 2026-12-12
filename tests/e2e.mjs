@@ -1564,11 +1564,273 @@ async function run() {
       console.log('  PASS: Fullscreen Focus Mode & Image Lightbox Search, New Tab, Tab Switch & Z-Index verified.');
     }
 
+    // -------------------------------------------------------------------------
+    // Test 20: Live Room Synced Song Preparation Tabs & Host-Screen Mirroring
+    //          (Queue Tabs, Tab Switch Sync, Image->Text Auto-Parse Broadcast,
+    //           Key ±12 & #/b Sync, Per-Tab Key Memory, and Lightbox Mirroring)
+    // -------------------------------------------------------------------------
+    console.log('[Test 20] Live Room Synced Song Preparation Tabs & Host-Screen Mirroring (Image/Text, Auto-Parse, Key ±12 & Lightbox)...');
+    {
+      const rtCtx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+      const hostPage = await rtCtx.newPage();
+      const memberPage = await rtCtx.newPage();
+      const rtErrs = [];
+      hostPage.on('pageerror', e => rtErrs.push('Host: ' + String(e)));
+      memberPage.on('pageerror', e => rtErrs.push('Member: ' + String(e)));
+
+      await hostPage.goto(url, { waitUntil: 'domcontentloaded' });
+      await hostPage.waitForSelector('#songbook', { timeout: 5000 });
+      await memberPage.goto(url, { waitUntil: 'domcontentloaded' });
+      await memberPage.waitForSelector('#songbook', { timeout: 5000 });
+
+      const png1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADklEQVR42mP8z8AARMAgAAf4AQH/4m0OAAAAAElFTkSuQmCC';
+      const png2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADklEQVR42mNk+M9QzwAEAAmGAYCF+y2zAAAAAElFTkSuQmCC';
+      const png3 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADklEQVR42mNkYPj/nwEIAAmGAYD13L2qAAAAAElFTkSuQmCC';
+
+      const roomCode = await hostPage.evaluate(async ({ img1, img2, img3 }) => {
+        // Stub parseChordImage on Host so image-only Song 2 parses deterministically offline
+        if (window.MellowChordParser) {
+          const origParse = window.MellowChordParser.parseChordImage;
+          window.MellowChordParser.parseChordImage = async function (blobOrSrc, opts) {
+            if (opts && opts.songId === 'rt-song-2') {
+              return {
+                title: 'เพลงขอคิวถัดไปแท็บ 2',
+                artist: 'Request Band',
+                original_key: 'G',
+                source_domain: 'chordtabs',
+                chordpro_content: '{comment: Chorus}\n[G]เพลงขอจากลูกค้า[F#m7b5]ซิงก์ทั้งวง[B7]ทันที'
+              };
+            }
+            return origParse.call(this, blobOrSrc, opts);
+          };
+        }
+
+        const song1 = {
+          id: 'rt-song-1',
+          title: 'เพลงเปิดโชว์แท็บ 1',
+          artist: 'Opener Band',
+          key: 'C',
+          original_key: 'C',
+          chordpro_content: '{comment: Intro}\n[| C | G | Am | F |]\n\n[C]เริ่มเพลงแรก[G]ของวง',
+          text: '',
+          images: [img1],
+          shift: 0
+        };
+        const song2 = {
+          id: 'rt-song-2',
+          title: 'เพลงขอคิวถัดไปแท็บ 2',
+          artist: 'Request Band',
+          key: 'G',
+          original_key: 'G',
+          chordpro_content: '',
+          text: '',
+          images: [img2],
+          shift: 0
+        };
+        const song3 = {
+          id: 'rt-song-3',
+          title: 'เพลงนอกเซ็ตเพิ่มเข้าแท็บ 3',
+          artist: 'Encore Band',
+          key: 'D',
+          original_key: 'D',
+          chordpro_content: '[D]เพลงนอกเซ็ต[A]เพิ่มสด',
+          text: '',
+          images: [img3],
+          shift: 0
+        };
+        saveBook([song1, song2, song3]);
+        renderSongbook();
+        openLiveRoomView();
+        const res = await window.__mellowModules.liveRoomService.createRoom({
+          name: 'ห้องซิงก์แท็บทั้งวง',
+          displayMode: 'image',
+          songs: [song1, song2]
+        });
+        await window.__mellowModules.liveRoom.joinByCodeAndEnter(res.room.room_code, { forceRole: 'host' });
+        return res.room.room_code;
+      }, { img1: png1, img2: png2, img3: png3 });
+
+      await memberPage.evaluate(async (code) => {
+        openLiveRoomView();
+        await window.__mellowModules.liveRoom.joinByCodeAndEnter(code, { forceRole: 'member', displayName: 'มือเบส' });
+      }, roomCode);
+
+      // 20a) Initial Room Tab Bar & Mirror Badge on Member
+      await hostPage.waitForSelector('#lrTabList .lr-room-tab.active', { timeout: 4000 });
+      await memberPage.waitForSelector('#lrTabList .lr-room-tab.active', { timeout: 4000 });
+      const initMemberState = await memberPage.evaluate(() => ({
+        tabCount: document.querySelectorAll('#lrTabList .lr-room-tab').length,
+        mirrorBadge: document.querySelector('.lr-tab-mirror-badge')?.textContent?.trim() || '',
+        hasImg: document.querySelectorAll('#lrChordGallery .lr-chord-img').length > 0,
+        title: document.querySelector('#lrCurrentSongTitle')?.textContent?.trim() || ''
+      }));
+      assert(initMemberState.tabCount === 1 && initMemberState.title.includes('เพลงเปิดโชว์แท็บ 1'),
+        `Expected 1 active synced room tab on Member, got: ${JSON.stringify(initMemberState)}`);
+      assert(initMemberState.mirrorBadge.includes('อิงหน้าจอ Host') && initMemberState.hasImg,
+        `Expected Member mirror badge & Image mode initially, got: ${JSON.stringify(initMemberState)}`);
+
+      // 20b) Host prepares Song 2 (in setlist) AND Song 3 (outside setlist) as background Room Tabs ("📌 ไว้รอ")
+      await hostPage.click('#lrTabAddBtn');
+      await hostPage.waitForSelector('.modal .quickSwitcherBox', { timeout: 4000 });
+      await hostPage.locator('.modal .qsItemRow:has-text("เพลงขอคิวถัดไปแท็บ 2") .qsTabBtn').first().click();
+
+      await memberPage.waitForFunction(
+        () => document.querySelectorAll('#lrTabList .lr-room-tab').length === 2,
+        undefined,
+        { timeout: 4000 }
+      );
+      const afterQueueTab2 = await memberPage.evaluate(() => ({
+        stillOnSong1: (document.querySelector('#lrCurrentSongTitle')?.textContent || '').includes('เพลงเปิดโชว์แท็บ 1'),
+        tabs: Array.from(document.querySelectorAll('#lrTabList .lr-room-tab .songTabTitle')).map(el => el.textContent.trim())
+      }));
+      assert(afterQueueTab2.stillOnSong1 && afterQueueTab2.tabs[1] === 'เพลงขอคิวถัดไปแท็บ 2',
+        `Background tab queue should not interrupt Song 1 on Member: ${JSON.stringify(afterQueueTab2)}`);
+
+      // Queue Song 3 (not yet in room setlist) via #lrNewTabStageBtn
+      await hostPage.click('#lrNewTabStageBtn');
+      await hostPage.waitForSelector('.modal .quickSwitcherBox', { timeout: 4000 });
+      await hostPage.locator('.modal .qsItemRow:has-text("เพลงนอกเซ็ตเพิ่มเข้าแท็บ 3") .qsTabBtn').first().click();
+      await memberPage.waitForFunction(
+        () => document.querySelectorAll('#lrTabList .lr-room-tab').length === 3,
+        undefined,
+        { timeout: 4000 }
+      );
+
+      // 20c) Host clicks Tab 2 -> whole band switches immediately to Song 2
+      await hostPage.locator('#lrTabList .lr-room-tab:has-text("เพลงขอคิวถัดไปแท็บ 2")').click();
+      await memberPage.waitForFunction(
+        () => (document.querySelector('#lrCurrentSongTitle')?.textContent || '').includes('เพลงขอคิวถัดไปแท็บ 2'),
+        undefined,
+        { timeout: 4000 }
+      );
+
+      // 20d) Host switches Image-Only Song 2 to Text mode -> auto-parses & syncs ChordPro + Key +2 + Flat (♭) + ±12 to Member!
+      await hostPage.click('#lrModeTextBtn');
+      await hostPage.waitForSelector('#lrChordSheet .ctv-chord-pill', { timeout: 5000 });
+      await memberPage.waitForSelector('#lrChordSheet .ctv-chord-pill', { timeout: 5000 });
+
+      const memberParsedChords = await memberPage.evaluate(() =>
+        Array.from(document.querySelectorAll('#lrChordSheet .ctv-chord-pill')).map(el => el.textContent.trim())
+      );
+      assert(memberParsedChords.includes('G') && memberParsedChords.includes('F#m7b5') && memberParsedChords.includes('B7'),
+        `Expected Member to receive auto-parsed Text chords [G, F#m7b5, B7], got: ${memberParsedChords.join(', ')}`);
+
+      // Host transposes Key +2 (G -> A) and switches accidental to Flat (♭)
+      await hostPage.click('#lrKeyUpBtn');
+      await hostPage.click('#lrKeyUpBtn');
+      await hostPage.click('[data-lr-acc="flat"]');
+
+      await memberPage.waitForFunction(() => {
+        const pills = Array.from(document.querySelectorAll('#lrChordSheet .ctv-chord-pill')).map(el => el.textContent.trim());
+        return pills.includes('A') && pills.includes('Abm7b5') && pills.includes('Db7');
+      }, undefined, { timeout: 4000 });
+
+      const memberTransposedMeta = await memberPage.evaluate(() => ({
+        playKey: document.querySelector('#lrPlayKeyVal')?.textContent?.trim() || '',
+        shiftText: document.querySelector('#lrShiftVal')?.textContent?.trim() || '',
+        activeTabKey: document.querySelector('#lrTabList .lr-room-tab.active .songTabKey')?.textContent?.trim() || ''
+      }));
+      assert(
+        memberTransposedMeta.playKey === 'A' &&
+        memberTransposedMeta.shiftText.includes('+2') &&
+        memberTransposedMeta.activeTabKey.includes('A (+2)'),
+        `Expected Member key/tab badge to reflect A (+2), got: ${JSON.stringify(memberTransposedMeta)}`
+      );
+
+      // Verify full +12 octave shift syncs cleanly without DB constraint clamping loss
+      await hostPage.evaluate(() => window.__mellowModules.liveRoom.changeKeyShift(12));
+      await memberPage.waitForFunction(
+        () => (document.querySelector('#lrShiftVal')?.textContent || '').includes('+12'),
+        undefined,
+        { timeout: 4000 }
+      );
+      // Restore Tab 2 to +2 and Auto accidental
+      await hostPage.evaluate(() => window.__mellowModules.liveRoom.changeKeyShift(2));
+      await hostPage.click('[data-lr-acc="auto"]');
+      await memberPage.waitForFunction(
+        () => (document.querySelector('#lrShiftVal')?.textContent || '').includes('+2'),
+        undefined,
+        { timeout: 4000 }
+      );
+
+      // 20e) Per-Tab Key Shift Memory: switch to Tab 1 (0) and back to Tab 2 (+2)
+      await hostPage.locator('#lrTabList .lr-room-tab:has-text("เพลงเปิดโชว์แท็บ 1")').click();
+      await memberPage.waitForFunction(
+        () => (document.querySelector('#lrCurrentSongTitle')?.textContent || '').includes('เพลงเปิดโชว์แท็บ 1') &&
+              (document.querySelector('#lrShiftVal')?.textContent || '').includes('+0'),
+        undefined,
+        { timeout: 4000 }
+      );
+      await hostPage.locator('#lrTabList .lr-room-tab:has-text("เพลงขอคิวถัดไปแท็บ 2")').click();
+      await memberPage.waitForFunction(
+        () => (document.querySelector('#lrCurrentSongTitle')?.textContent || '').includes('เพลงขอคิวถัดไปแท็บ 2') &&
+              (document.querySelector('#lrShiftVal')?.textContent || '').includes('+2'),
+        undefined,
+        { timeout: 4000 }
+      );
+
+      // 20f) Fullscreen Lightbox (#lightbox) Host-Screen Mirroring (Room Tabs, Key Shift, Image <-> Chord Text)
+      await hostPage.click('#lrOpenFullscreenBtn');
+      await memberPage.click('#lrOpenFullscreenBtn');
+      await hostPage.waitForSelector('#lightbox:not([hidden]) #lbChordMount:not([hidden]) .ctv-chord-pill', { timeout: 4000 });
+      await memberPage.waitForSelector('#lightbox:not([hidden]) #lbChordMount:not([hidden]) .ctv-chord-pill', { timeout: 4000 });
+
+      const lbTabCounts = {
+        host: await hostPage.locator('#lbTabList .lr-room-tab').count(),
+        member: await memberPage.locator('#lbTabList .lr-room-tab').count()
+      };
+      assert(lbTabCounts.host === 3 && lbTabCounts.member === 3,
+        `Expected 3 synced Room Tabs inside Fullscreen Lightbox, got: ${JSON.stringify(lbTabCounts)}`);
+
+      // Host increments key inside Fullscreen Lightbox (+2 -> +3) -> Member's Fullscreen Lightbox updates live!
+      await hostPage.click('#lbKeyUp');
+      await memberPage.waitForFunction(
+        () => (document.querySelector('#lbKeyBadge')?.textContent || '').includes('(+3)'),
+        undefined,
+        { timeout: 4000 }
+      );
+
+      // Host toggles Fullscreen Lightbox from Chord Text -> Image -> Chord Text -> Member's Lightbox mirrors mode without closing!
+      await hostPage.click('#lbModeToggleBtn');
+      await memberPage.waitForFunction(
+        () => !document.querySelector('#lightbox').hidden && !document.querySelector('#lbImg').hidden && document.querySelector('#lbChordMount').hidden,
+        undefined,
+        { timeout: 4000 }
+      );
+      await hostPage.click('#lbModeToggleBtn');
+      await memberPage.waitForFunction(
+        () => !document.querySelector('#lightbox').hidden && !document.querySelector('#lbChordMount').hidden,
+        undefined,
+        { timeout: 4000 }
+      );
+
+      await hostPage.click('#lbClose');
+      await memberPage.click('#lbClose');
+
+      // 20g) Global #hdrSearchBtn stays inside Live Room + Host closes Tab 3 -> syncs to Member
+      await hostPage.click('#hdrSearchBtn');
+      await hostPage.waitForSelector('.modal .quickSwitcherBox', { timeout: 4000 });
+      const stayedInLiveView = await hostPage.evaluate(() => document.body.dataset.view === 'live-room');
+      assert(stayedInLiveView, 'Expected #hdrSearchBtn inside active Live Room to keep view="live-room"');
+      await hostPage.keyboard.press('Escape');
+
+      await hostPage.locator('#lrTabList .lr-room-tab:has-text("เพลงนอกเซ็ตเพิ่มเข้าแท็บ 3") [data-lr-tab-close]').click();
+      await memberPage.waitForFunction(
+        () => document.querySelectorAll('#lrTabList .lr-room-tab').length === 2,
+        undefined,
+        { timeout: 4000 }
+      );
+
+      assert(rtErrs.length === 0, `Live Room Tabs E2E page errors: ${rtErrs.join('; ')}`);
+      await rtCtx.close();
+      console.log('  PASS: Live Room Synced Song Tabs, Background Tab Queue, Image->Text Auto-Parse, Key ±12/#/b Sync, Per-Tab Key Memory & Lightbox Mirroring verified.');
+    }
+
     assert(pageErrors.length === 0, `Page errors occurred: ${pageErrors.join('; ')}`);
     assert(consoleErrors.length === 0, `Console errors occurred: ${consoleErrors.join('; ')}`);
     assert(softFailures.length === 0, `Subtest failures: ${softFailures.join('; ')}`);
 
-    console.log('\n✅ ALL 19 E2E, RBAC, FRIENDS/GROUPS, SELF-HEALING LIVE ROOM, MIDI, IPAD STAGE, PRECISION CHORD PARSER, FULLSCREEN TABS & QA TESTS PASSED!');
+    console.log('\n✅ ALL 20 E2E, RBAC, FRIENDS/GROUPS, SELF-HEALING LIVE ROOM, SYNCED ROOM TABS, MIDI, IPAD STAGE, PRECISION CHORD PARSER, FULLSCREEN TABS & QA TESTS PASSED!');
   } finally {
     await browser.close();
     server.close();
